@@ -2,6 +2,7 @@
   "name": "tiny",
   "version": "0.1.0",
   "description": "A development loop for local 30B-90B models: plan, spec, implement, review, ship, retro.",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "bin": { "tiny": "bin/tiny.mjs" },

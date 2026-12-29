@@ -6,6 +6,8 @@ A development loop for local models of about 30B to 90B parameters. It runs on [
 
 Smaller models lose track in long sessions and skip steps in long instructions. So a script runs the loop, and the model does one short skill at a time in a fresh context. The script checks each result before it moves on.
 
+> **Early version.** The tests run the whole loop through pi and opencode, but with a scripted model. It has not been proven with real local models yet. Start with a small task, `--pause-after plan`, and `"ship": "branch"`, which keeps everything local.
+
 ## Set up
 
 Needs Node 22+, git, and pi or opencode. To open pull requests it also needs `gh`, `glab`, or another command line tool.
@@ -192,3 +194,7 @@ Each run works in its own git worktree under `~/.tiny/worktrees`, so your checko
 ## Test
 
 `npm test` drives the installed pi and opencode against a scripted model server. It shows that the loop recovers from mistakes. It does not show how well a real model does.
+
+## License
+
+MIT
