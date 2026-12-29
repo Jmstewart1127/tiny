@@ -1,0 +1,3 @@
+#!/bin/sh
+# The pi extension puts this folder on PATH, so skills can run `tiny` when it is not installed globally.
+exec node "$(dirname "$0")/../tiny.mjs" "$@"

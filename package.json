@@ -1,0 +1,14 @@
+{
+  "name": "tiny",
+  "version": "0.1.0",
+  "description": "A development loop for local 30B-90B models: plan, spec, implement, review, ship, retro.",
+  "type": "module",
+  "private": true,
+  "bin": { "tiny": "bin/tiny.mjs" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22" },
+  "keywords": ["pi-package"],
+  "pi": { "skills": ["./skills"], "extensions": ["./extensions/tiny.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
+  "peerDependenciesMeta": { "@earendil-works/pi-coding-agent": { "optional": true } }
+}

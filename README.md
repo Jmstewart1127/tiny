@@ -1,0 +1,194 @@
+# Tiny
+
+A development loop for local models of about 30B to 90B parameters. It runs on [pi](https://pi.dev) and [opencode](https://opencode.ai).
+
+    plan -> spec -> implement -> review -> ship -> retro
+
+Smaller models lose track in long sessions and skip steps in long instructions. So a script runs the loop, and the model does one short skill at a time in a fresh context. The script checks each result before it moves on.
+
+## Set up
+
+Needs Node 22+, git, and pi or opencode. To open pull requests it also needs `gh`, `glab`, or another command line tool.
+
+**pi**, with everything included:
+
+```sh
+pi install git:github.com/Jmstewart1127/tiny
+```
+
+Then run `/tiny setup` in pi.
+
+**Any terminal, and opencode:**
+
+```sh
+git clone https://github.com/Jmstewart1127/tiny && cd tiny
+npm link                       # puts `tiny` on your PATH
+tiny install-opencode          # adds /tiny and the skills to opencode
+```
+
+**Only the skills**, for another agent: `npx skills add Jmstewart1127/tiny`. This leaves out the runner, so `plan`, `review` and the other single steps work, but anything that calls the `tiny` command does not.
+
+### Choose models
+
+```sh
+tiny setup --planner local/big-model@65536@high --workhorse local/fast-model@65536@low
+tiny doctor                    # asks each model for a reply
+```
+
+Models are named `provider/model`, as in your pi or opencode config.
+
+Or let a model walk you through it: `/tiny setup` in pi, or the `setup-tiny` skill in opencode. `tiny models` shows which local servers are up and the window they run with, when they report it. `tiny setup` alone shows the current settings.
+
+Set each window to the context size your **server** was started with, not the model's maximum. Handoffs depend on it.
+
+## Use
+
+```sh
+tiny run "add CSV export to the reports page"
+tiny run --council --debrief --detach "..."
+tiny status
+tiny resume <id>
+tiny proposals <id>
+tiny approve <id> 1 3
+```
+
+```sh
+tiny run --pause-after plan "..."      # read and edit the plan (or spec) before it goes on
+tiny run --chain "..."                 # one draft PR per task group, each based on the one before
+tiny resume <id> --answer "..."        # answer a question the run stopped on
+```
+
+In pi, `/tiny <goal>` starts a background run. Each skill also works alone, for example `/skill:plan`.
+
+## Spec framework
+
+`"spec"` in the config, or `tiny setup --spec openspec` (add `--project` for one repository):
+
+| | `tiny` (default) | `openspec` |
+|---|---|---|
+| Files | `.tiny/`, never committed | `openspec/changes/<name>/`, committed with the code |
+| Format and rules | Tiny's `spec` skill | `openspec instructions`, including your project's `config.yaml` |
+| Check | Headings, files and a test per task | `openspec validate --strict`, and a test per task |
+| Progress | Run state | Checkboxes in `tasks.md`, ticked by Tiny once the tests pass |
+| After merging | Nothing | `tiny archive <change>` |
+
+With `openspec`, the repository needs a committed `openspec/` folder. Each artifact is written in its own session.
+
+```sh
+tiny run --change add-csv-export           # build a change you already wrote, committed or not
+tiny run --change add-csv-export --chain
+tiny archive add-csv-export                # after the pull request is merged
+```
+
+Each open task needs a command that proves it, written as ``Test: `npm test -- csv` `` at its end. For a change without them, the planner adds them and may change nothing else.
+
+`tiny archive` refuses unmerged pull requests and open tasks, merges with the openspec CLI, and lists any scenario that is no longer in the main specs. It leaves the result uncommitted. The `archive` skill has a model check that list. A new framework is one more object in `src/spec.mjs`.
+
+In a chain, a question that blocks a task goes to a council, and the answer is recorded in the PR. Otherwise the run stops and waits for `--answer`. If you merge a PR while the chain is still running, later PRs may need their base changed by hand.
+
+## What each phase must pass
+
+| Phase | Role | Check |
+|---|---|---|
+| plan | planner | Every heading is present |
+| spec | planner | The framework's check, above |
+| implement | workhorse | The task's test and the full suite pass, then Tiny commits |
+| review | planner | Each blocker has a command that fails when re-run. Others are downgraded |
+| ship | workhorse | The suite passes, then Tiny pushes `tiny/<id>` and opens a **draft** PR |
+| retro | planner | Each proposal cites events in the run log. Nothing changes until you approve |
+
+A failed check goes back to the model with the exact error, up to `retries` times, and then to the oracle if there is one.
+
+## Models
+
+Each role takes one model or a list. Tiny uses the first that answers, and tries one that was down last for the next 10 minutes.
+
+```json
+{
+  "roles": {
+    "oracle": "openrouter/some-large-model",
+    "planner": [
+      { "model": "desktop/big-model", "window": 65536, "effort": "high" },
+      { "model": "laptop/small-model", "window": 32768 }
+    ],
+    "workhorse": { "model": ["desktop/fast-model", "laptop/small-model"], "window": 65536, "effort": "low" }
+  }
+}
+```
+
+- **oracle** (optional): takes over a step after its own model has used up its attempts, for `oracleAttempts` (2) more. It gets the last error and the files so far. It is not used in council candidates, debrief panels or retro. If it is a hosted model, your code goes to that provider.
+- **planner**: plan, spec, review, retro, and judging.
+- **workhorse**: implement and ship.
+
+A fallback covers a model that does not answer. The oracle covers one that answers but cannot do the work. Some local servers answer with whatever model is loaded, whichever one was asked for, and Tiny cannot see that.
+
+### Effort
+
+`effort` is how hard a model thinks: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Without it, the harness's default applies. More effort is slower and fills the context sooner, so a common split is `high` for the planner and `low` or `medium` for the workhorse.
+
+- **pi** moves a level the model does not support to the nearest one it does. The model needs `"reasoning": true` in pi's `models.json`.
+- **opencode** passes it as the model's variant, so other names work too if the model defines them. A custom model needs `"reasoning": true` in opencode's config.
+
+To run one phase at another effort, add a role with the same model, and name it in `phases`:
+
+```json
+{
+  "roles": { "reviewer": { "model": "desktop/big-model", "window": 65536, "effort": "xhigh" } },
+  "phases": { "review": "reviewer" }
+}
+```
+
+From the command line, repeat a model option for fallbacks, with `@` for its window and effort: `tiny setup --planner a/1@65536@high --planner b/2@32768 --oracle c/3`. To change only the effort: `tiny setup --planner-effort medium`.
+
+## Context
+
+```json
+{ "context": { "target": 48000, "action": "handoff" } }
+```
+
+- `target`: how many tokens a session may reach. The default is 60% of the model's window. For one model, set `target` next to its `window`. A shared target is cut to 85% of a smaller window.
+- `action`: at the target, `handoff` writes a handoff and continues in a fresh session. `compact` uses pi's or opencode's own compaction and stays in the session. If compaction fails or frees too little, Tiny hands off.
+- `maxRefreshes`: how often this may happen in one attempt (4).
+
+The target is checked after each turn, so one large tool result can go past it. Prompts are sized to the target too. Tiny turns off the harness's automatic compaction in its own sessions, so it cannot act before the target. pi keeps the last 20,000 tokens when it compacts: for a target below about 40,000, lower `compaction.keepRecentTokens` in pi's settings, or use `handoff`.
+
+In interactive pi, the extension tells you at the target to run `/handoff` from [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md), or `/compact`.
+
+## Settings
+
+`~/.config/tiny/config.json`, overridden per project by `.tiny/config.json`. All defaults are in `src/config.mjs`.
+
+- `roles`: add as many as you like, for example a `critic` for the panels. A model can also set `target`, `effort` and `harness`
+- `phases`: which role runs each phase
+- `panels.council`, `panels.debrief`: the roles that take part. They run one after another, for a single GPU. List a role twice for two attempts
+- `setup`: runs in each new worktree, for example `npm ci`
+- `test`: the full suite, if detection gets it wrong
+- `ship`: `draft-pr`, or `branch` to keep everything local
+- `gitCli`: what opens pull requests, see below
+- `pi.args`: by default pi runs without other extensions, skills or MCP, to save context. A provider that comes from an extension needs `-e <path>` here
+
+### GitHub, GitLab and others
+
+`gitCli` is `auto` by default: `gh` when the origin remote's host contains "github", `glab` when it contains "gitlab". So projects on both work without any setting. For a self-hosted server under another name, choose one in that project:
+
+```sh
+tiny setup --project --git-cli glab
+```
+
+Any other tool needs the command itself, since each has its own options:
+
+```sh
+tiny setup --project \
+  --pr-command 'my-tool pr create --title "$TINY_TITLE" --body-file "$TINY_BODY_FILE" --from "$TINY_BRANCH" --to "$TINY_BASE"' \
+  --pr-state-command 'my-tool pr state "$TINY_PR_URL"'
+```
+
+Tiny has already pushed the branch by then. The command should open a draft and print its link. `TINY_BASE` is empty when the base branch is not on the remote. The state command is optional: `tiny archive` uses it, and it should print `merged` once that is so.
+
+## Safety
+
+Each run works in its own git worktree under `~/.tiny/worktrees`, so your checkout is not touched. That is not a sandbox: the models run shell commands with your permissions, and so do the tests and checks they write. Use a container or a separate account for goals or repositories you do not trust.
+
+## Test
+
+`npm test` drives the installed pi and opencode against a scripted model server. It shows that the loop recovers from mistakes. It does not show how well a real model does.

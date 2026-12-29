@@ -1,0 +1,25 @@
+---
+name: tiny
+description: Run the full Tiny development loop for local models - plan, spec, implement, review, ship, retro. Use when asked to "use tiny" or to build something end to end.
+disable-model-invocation: true
+---
+
+# Tiny
+
+A script runs the loop, not you. It gives every step a fresh context and the right model, and checks each result before moving on.
+
+If `tiny` says no model is set, use the `setup-tiny` skill first.
+
+1. Start it from the project root:
+   `tiny run --detach "the goal, in the user's words"`
+   To build an existing OpenSpec change: `tiny run --detach --change <name>`. For one pull request per task group, add `--chain`.
+2. Tell the user the run id it prints.
+3. When asked how it is going: `tiny status`
+4. If it stopped, read the reason in `tiny status`. Fix the cause or ask the user, then: `tiny resume <id>`. If it stopped on a question, ask the user, then: `tiny resume <id> --answer "their answer"`
+5. When it finishes, show the proposals from `tiny proposals <id>` and ask which to accept. Only after the user answers: `tiny approve <id> 1 3`
+
+6. After the user has merged an OpenSpec change, use the `archive` skill.
+
+Never approve proposals on your own. Never merge the pull request.
+
+To work through it by hand instead, use one skill at a time, starting a new session between each: plan, spec, implement (once per task), review, ship, retro. They pass work through files in `.tiny/`.
