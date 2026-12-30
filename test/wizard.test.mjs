@@ -4,54 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { OPENSPEC, startStub } from "./stub-server.mjs";
+import { hasPi, openspecChange, ROOT, rpc, world } from "./helpers.mjs";
+import { OPENSPEC } from "./stub-server.mjs";
 import { chain, isManaged, ownSkill, readProposals, transcript, usedSkills } from "../src/skill-retro.mjs";
 import { records, trouble } from "../src/telemetry.mjs";
 import { wizard } from "../src/wizard.mjs";
-
-const ROOT = path.resolve(import.meta.dirname, "..");
-const BIN = path.join(ROOT, "bin", "tiny.mjs");
-const hasPi = (() => {
-	try {
-		return !!execFileSync("which", ["pi"]);
-	} catch {
-		return false;
-	}
-})();
-
-/** A repository, a model server, and a tiny command that uses its own settings. */
-async function world(t) {
-	const stub = await startStub();
-	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tiny-wizard-")));
-	const children = [];
-	t.after(async () => {
-		// pi saves things on its way out.
-		await Promise.all(children.map((c) => new Promise((resolve) => (c.exitCode ?? c.signalCode) === null ? c.once("exit", resolve).kill() : resolve())));
-		stub.close();
-		fs.rmSync(root, { recursive: true, force: true });
-	});
-	const repo = path.join(root, "repo");
-	fs.mkdirSync(path.join(root, "pi"));
-	fs.mkdirSync(repo);
-	execFileSync("git", ["init", "-q"], { cwd: repo });
-	const provider = (baseUrl, models) => ({ baseUrl, api: "openai-completions", apiKey: "x", models: models.map((m) => ({ name: m.id, maxTokens: 4096, ...m })) });
-	fs.writeFileSync(path.join(root, "pi", "models.json"), JSON.stringify({
-		providers: {
-			dead: provider("http://127.0.0.1:9/v1", [{ id: "big-90B", contextWindow: 65536 }]),
-			stub: provider(stub.url, [{ id: "stub", contextWindow: 16384, reasoning: true }]),
-		},
-	}));
-	const env = { ...process.env, NODE_TEST_CONTEXT: undefined, TINY_CONFIG: path.join(root, "config.json"), PI_CODING_AGENT_DIR: path.join(root, "pi"), PI_OFFLINE: "1", TINY_HOME: path.join(root, "home") };
-	const tiny = (...args) => new Promise((resolve, reject) => {
-		const child = spawn(process.execPath, [BIN, ...args], { cwd: repo, env });
-		let out = "";
-		child.stdout.on("data", (c) => (out += c));
-		child.stderr.on("data", (c) => (out += c));
-		child.on("close", (code) => (code ? reject(new Error(out.trim())) : resolve(out.trim())));
-	});
-	const read = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined);
-	return { stub, children, repo, env, tiny, saved: () => read(env.TINY_CONFIG), project: () => read(path.join(repo, ".tiny", "config.json")) };
-}
 
 /** Answers each dialog in turn: a pattern picks the option it matches, a string types, undefined is Esc. */
 function dialogs(answers) {
@@ -180,50 +137,6 @@ test("pi: a step skill switches the session to the model and effort of its role"
 	assert.deepEqual(await ask("/skill:tiny-plan add a thing"), ["stub", "medium"], "nothing available: stay on the current model");
 });
 
-/** pi in RPC mode, with everything it tells the user. */
-function rpc(t, w) {
-	const pi = spawn("pi", ["--mode", "rpc", "--no-extensions", "-e", ROOT, "--model", "stub/stub"], { cwd: w.repo, env: w.env });
-	w.children.push(pi);
-	const said = [];
-	let rest = "";
-	let check = () => {};
-	pi.stdout.on("data", (chunk) => {
-		const lines = (rest + chunk).split("\n");
-		rest = lines.pop();
-		for (const line of lines.filter(Boolean)) {
-			const event = JSON.parse(line);
-			if (event.type !== "extension_ui_request") continue;
-			if (event.method === "notify") said.push(event.message);
-			if (event.method === "select") pi.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: event.id, value: event.options.find((o) => /this project only/.test(o)) ?? event.options[0] })}\n`);
-		}
-		check();
-	});
-	return {
-		said,
-		send: (message) => pi.stdin.write(`${JSON.stringify({ type: "prompt", message })}\n`),
-		until: (pattern) => new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error(`never said ${pattern}:\n${said.join("\n")}`)), 40_000);
-			check = () => said.some((m) => pattern.test(m)) && (clearTimeout(timer), resolve());
-			check();
-		}),
-	};
-}
-
-function openspecChange(w) {
-	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: w.repo });
-	const put = (name, text) => {
-		fs.mkdirSync(path.dirname(path.join(w.repo, name)), { recursive: true });
-		fs.writeFileSync(path.join(w.repo, name), text);
-	};
-	put("package.json", '{"type":"module"}');
-	put("index.mjs", "export const x = 1;\n");
-	put("openspec/changes/slugs/tasks.md", OPENSPEC.tasks);
-	put("openspec/changes/slugs/design.md", "DESIGN-NOTE");
-	git("add", "-A");
-	git("commit", "-qm", "first");
-	return { git, put, tasks: () => fs.readFileSync(path.join(w.repo, "openspec/changes/slugs/tasks.md"), "utf8") };
-}
-
 test("task: gives one task, and ticks it only after a change and passing checks", async (t) => {
 	const w = await world(t);
 	const { put, tasks, git } = openspecChange(w);
@@ -240,7 +153,7 @@ test("task: gives one task, and ticks it only after a change and passing checks"
 	await assert.rejects(w.tiny("task", "--done", "1.1"), /commit failed[\s\S]*LINT-ERROR/);
 	assert.match(tasks(), /- \[ \] 1\.1/, "not ticked until it is committed");
 	fs.rmSync(path.join(w.repo, ".git/hooks/pre-commit"));
-	assert.match(await w.tiny("task", "--done", "1.1"), /Committed \w+ Turn titles into slugs\. 1 left\. Next: 2\.1 Add titles/);
+	assert.match(await w.tiny("task", "--done", "1.1"), /Committed \w+ Turn titles into slugs \(index\.test\.mjs, .*tasks\.md\)\. 1 left\. Next: 2\.1 Add titles/);
 	assert.match(git("log", "-1", "--format=%b").toString(), /Links broke on spaces/);
 	assert.match(await w.tiny("task"), /Task 2 of 2[\s\S]*Already done[\s\S]*- 1\.1/);
 	put(".tiny/blocked.md", "Which alphabet?");
@@ -257,7 +170,7 @@ test("task: gives one task, and ticks it only after a change and passing checks"
 	assert.match(await w.tiny("task", "own-words", "--done", "1"), /nothing to check or commit/);
 	await w.tiny("task", "--own", "Add a thing");
 	put("b.mjs", "");
-	assert.match(await w.tiny("task", "own-words", "--done", "1"), /Committed \w+ Add a thing\./);
+	assert.match(await w.tiny("task", "own-words", "--done", "1"), /Committed \w+ Add a thing \(b\.mjs\)\./);
 	assert.match(await w.tiny("task", ".tiny/tasks"), /Every task in \.tiny\/tasks is done/);
 });
 

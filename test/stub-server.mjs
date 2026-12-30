@@ -35,6 +35,9 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 		if (is("Judge the council")) return toolResults ? null : { run: file(".tiny/judge.json", JSON.stringify({ scores: { A: [5, 4, 3], B: [3, 3, 3] }, base: "A", why: "simpler", grafts: [{ from: "B", what: "a comment" }] })) };
 		if (is("Graft")) return toolResults ? null : { run: prompt.includes(".tiny/candidate.md`.") ? "echo '\n<!-- grafted -->' >> .tiny/candidate.md" : "echo '// grafted' >> index.mjs" };
 		if (is("Plan")) return toolResults ? null : { run: file(".tiny/plan.md", once("plan") ? "I will add slugify." : PLAN) };
+		if (prompt.startsWith("The plan step is not done")) return toolResults ? null : { run: file(".tiny/plan.md", PLAN) };
+		if (prompt.startsWith("The user wants a change to the plan")) return toolResults ? null : { run: file(".tiny/plan.md", `${PLAN}\nWISH: ${prompt.split("\n")[2]}`) };
+		if (prompt.startsWith("The answer to your question")) return toolResults ? null : { run: `${file("titles.mjs", `// ${prompt.split("\n")[0]}`)}\n${file("titles.test.mjs", 'import "./titles.mjs";')}` };
 		if (is("Spec")) return toolResults ? null : { run: `${file(".tiny/spec.md", "## Behavior\n1. slugify lowercases\n## Interfaces\nslugify(s)\n## Edge cases\n- empty: empty")}\n${file(".tiny/tasks/01-slugify.md", TASK)}` };
 		if (is("Write one OpenSpec artifact")) {
 			if (toolResults) return null;

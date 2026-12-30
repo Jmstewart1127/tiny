@@ -4,13 +4,13 @@ A development loop for local models of about 30B to 90B parameters. It runs on [
 
     plan -> spec -> implement -> review -> ship -> retro
 
-Smaller models lose track in long sessions and skip steps in long instructions. So a script runs the loop, and the model does one short skill at a time in a fresh context. The script checks each result before it moves on.
+Smaller models lose track in long sessions and skip steps in long instructions. So the model does one short skill at a time, and a script checks each result before it moves on.
 
-> **Early version.** The tests run the whole loop through pi and opencode, but with a scripted model. It has not been proven with real local models yet. Start with a small task, `--pause-after plan`, and `"ship": "branch"`, which keeps everything local.
+> **Early version.** The tests run the whole loop through pi and opencode, but with a scripted model. It has not been proven with real local models yet. Start with a small task, and `"ship": "branch"`, which keeps everything local.
 
 ## Set up
 
-Needs Node 22+, git, and pi or opencode. To open pull requests it also needs `gh`, `glab`, or another command line tool.
+Needs Node 22+, and pi or opencode. Your project does not need git. With git, Tiny also commits each task and can open a pull request, for which it needs `gh`, `glab`, or another command line tool.
 
 **pi**, with everything included:
 
@@ -45,6 +45,34 @@ Set each window to the context size your **server** was started with, not the mo
 
 ## Use
 
+In pi:
+
+```
+/tiny add CSV export to the reports page
+```
+
+Everything happens in your open session, where you can watch it:
+
+1. **Plan**, then it asks you: go on, ask for a change, or edit the plan right there
+2. **Spec**, then it asks again. No code is written before this
+3. **Implement**, one task at a time. Tiny runs the checks after each, and commits it if the project uses git. On the main branch it first offers to create a new one
+4. **Review**. Tiny runs the check of each problem that the model reports. The proven ones are fixed and reviewed again, at most twice
+5. **Ship**. It shows the pull request text and asks before it pushes anything
+
+The session switches to the model of each step, and the bottom line shows where it is, such as `Tiny: implement 3/8`. A question from the model opens a dialog. Press Esc to pause, and type to correct the model. `/tiny` goes on, also in a new session or after a restart. `/tiny --change <name>` starts from an OpenSpec change that you already have.
+
+Tiny works in your own files. Changes you had before a task, or made while it was paused, stay out of its commit. Tiny asks about the second kind. If you edit other files **while the model is working**, Tiny cannot tell them from the model's, and they are committed too. The message after each task lists the files.
+
+**Without git** it works the same way, but with no commits, branch or pull request. For the review, Tiny compares with a copy of the project that it keeps in `.tiny/before` when the first task starts. A folder of more than 5,000 files or 50 MB is not copied, and then the review reads the files that the tasks name.
+
+### In the background
+
+```
+/tiny --background add CSV export to the reports page
+```
+
+This runs the whole loop without questions, in a separate copy, with a fresh context per step. The bottom line shows its progress. pi tells you when it has finished, and asks you if it has a question. From a terminal, or in opencode, where `/tiny` always runs in the background:
+
 ```sh
 tiny run "add CSV export to the reports page"
 tiny run --council --debrief --detach "..."
@@ -60,13 +88,15 @@ tiny run --chain "..."                 # one draft PR per task group, each based
 tiny resume <id> --answer "..."        # answer a question the run stopped on
 ```
 
-In pi, `/tiny <goal>` starts a background run, where each step uses the model of its role. It needs a git repository.
+In a git repository, a run ends in a branch or a draft pull request. Otherwise it puts the finished changes into your folder, unless you changed the same files meanwhile: then it leaves yours alone and says where its version is. `--chain` needs git.
+
+### One step at a time
 
 Each skill also works alone in your open session, for example `/skill:tiny-plan`. In pi this switches the session to that step's model and effort, or its first fallback whose server is up. If none is up, it asks before it uses another model. The session stays on that model until you change it with `/model` or run another step. In opencode, a skill uses the model you have selected.
 
 `/skill:tiny-spec` writes the spec in the format of your [spec framework](#spec-framework) setting. With `openspec` it creates a change from your plan's goal, or from the text you add, and writes the proposal, specs, design and tasks one at a time. Tiny checks each with the openspec CLI and sends errors back to the model twice. If the project has no `openspec/` folder, it offers to create one. To go on with a change, add its name. In opencode, the skill does the same through `tiny spec` and `tiny spec --check`.
 
-`/skill:tiny-implement` works through a spec one task at a time. It takes the next unfinished task from `.tiny/tasks/` or an OpenSpec change (add the change's name if there are several). When the model stops, Tiny runs the task's test and the full suite. A failure goes back to the model twice. After a pass, Tiny ticks the task off, commits it if the project is a git repository, and goes on with the next one, until the change is done. It stays in the same session until the context reaches its [target](#settings), 85% of the window by default. Then it hands off to a new session with an empty context. Press Esc to pause. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, its `/handoff` opens that new session, so you see the handoff and can edit it first. It works in your checkout, on the branch you are on, and never pushes. The model writes each commit message, and Tiny uses the task's title if that message is unusable. A commit holds only the files the task changed. Your own uncommitted changes in other files stay as they are, but if the task edits a file you had already changed, both sets of edits are committed together. `tiny diff` shows everything since the first task. For a single task of your own, describe it: `/skill:tiny-implement add a --json flag`. It is checked with the full suite and committed too. In opencode, start each new session yourself.
+`/skill:tiny-implement` works through a spec one task at a time. It takes the next unfinished task from `.tiny/tasks/` or an OpenSpec change (add the change's name if there are several). When the model stops, Tiny runs the task's test and the full suite. A failure goes back to the model twice. After a pass, Tiny ticks the task off, commits it if the project is a git repository, and goes on with the next one, until the change is done. It stays in the same session until the context reaches its [target](#settings), 85% of the window by default. Then it hands off to a new session with an empty context. Press Esc to pause. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, its `/handoff` opens that new session, so you see the handoff and can edit it first. It works in your own files, on the branch you are on, and never pushes. If the project already does what a task asks, the model has to say why, and Tiny shows you the reason. The model writes each commit message, and Tiny uses the task's title if that message is unusable. A commit holds only the files the task changed. Your own uncommitted changes in other files stay as they are, but if the task edits a file you had already changed, both sets of edits are committed together. `tiny diff` shows everything since the first task. For a single task of your own, describe it: `/skill:tiny-implement add a --json flag`. It is checked with the full suite and committed too. In opencode, start each new session yourself.
 
 `/skill:tiny-tdd <the bug>` fixes a bug test-first, on the workhorse. The model first writes only a test. Tiny runs it, and goes on only if it fails, for the reason the model gave, with no other file changed. Then the model fixes the code. The test is locked by then, and Tiny checks that it passes, runs the full suite and commits both together. If a test is impractical, the model may use a throwaway script instead, or say why the bug cannot be shown at all, and the result says so. Without a bug, the command goes on with the last one. Elsewhere, `tiny tdd` and `tiny tdd --check` do the same.
 
@@ -94,7 +124,7 @@ The names carry the prefix because pi and opencode have no `plugin:skill` namesp
 | Progress | Run state | Checkboxes in `tasks.md`, ticked by Tiny once the tests pass |
 | After merging | Nothing | `tiny archive <change>` |
 
-With `openspec`, the repository needs a committed `openspec/` folder. Each artifact is written in its own session.
+With `openspec`, the project needs an `openspec/` folder. For a background run in a git repository, it must be committed. Each artifact is written in its own session.
 
 ```sh
 tiny run --change add-csv-export           # build a change you already wrote, committed or not
@@ -109,6 +139,8 @@ Each open task needs a command that proves it, written as ``Test: `npm test -- c
 In a chain, a question that blocks a task goes to a council, and the answer is recorded in the PR. Otherwise the run stops and waits for `--answer`. If you merge a PR while the chain is still running, later PRs may need their base changed by hand.
 
 ## What each phase must pass
+
+In a background run. In the open session the checks are the same, but you approve the plan, the spec and the push.
 
 | Phase | Role | Check |
 |---|---|---|
@@ -168,7 +200,7 @@ From the command line, repeat a model option for fallbacks, with `@` for its win
 { "context": { "target": 48000, "action": "handoff" } }
 ```
 
-- `target`: how full a session may get, as a share such as `"70%"` (10% to 90%) or a number of tokens. The default is 85% of the model's window. Lower keeps smaller models sharper, and higher means fewer handoffs. For one model, set `target` in tokens next to its `window`, for background runs. A shared number of tokens is cut to 85% of a smaller window. `tiny setup --target 70%` sets it
+- `target`: how full a session may get, as a share such as `"70%"` (10% to 90%) or a number of tokens. The default is 85% of the model's window. Lower keeps smaller models sharper, and higher means fewer handoffs. For one model, set `target` in tokens next to its `window`. A shared number of tokens is cut to 85% of a smaller window. `tiny setup --target 70%` sets it
 - `action`: at the target, `handoff` writes a handoff and continues in a fresh session. `compact` uses pi's or opencode's own compaction and stays in the session. If compaction fails or frees too little, Tiny hands off.
 - `maxRefreshes`: how often this may happen in one attempt (4).
 
@@ -210,7 +242,7 @@ Tiny has already pushed the branch by then. The command should open a draft and 
 
 ## Safety
 
-Each run works in its own git worktree under `~/.tiny/worktrees`, so your checkout is not touched. That is not a sandbox: the models run shell commands with your permissions, and so do the tests and checks they write. Use a container or a separate account for goals or repositories you do not trust.
+`/tiny` and the single skills work directly in your files. A background run works in its own git worktree under `~/.tiny/worktrees`, or without git in a copy under `~/.tiny/copies`. Neither is a sandbox: the models run shell commands with your permissions, and so do the tests and checks they write. Use a container or a separate account for goals or repositories you do not trust.
 
 ## Test
 

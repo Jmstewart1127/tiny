@@ -58,7 +58,13 @@ export function merge(base, over) {
 
 export function loadConfig(repo) {
 	let config = merge(DEFAULTS, readJson(USER_CONFIG, {}));
-	if (repo) config = merge(config, readJson(path.join(repo, ".tiny", "config.json"), {}));
+	if (repo) {
+		const project = readJson(path.join(repo, ".tiny", "config.json"), {});
+		// Another model for a role must not inherit the window and effort of the first.
+		const names = Object.entries(project.roles ?? {}).filter(([, role]) => !isObject(role) || role.model).map(([name]) => name);
+		const roles = Object.fromEntries(Object.entries(config.roles).filter(([name]) => !names.includes(name)));
+		config = merge({ ...config, roles }, project);
+	}
 	const { target, action } = config.context;
 	if (!["handoff", "compact"].includes(action)) throw new Stop(`"context.action" must be "handoff" or "compact".`);
 	if (targetError(target)) throw new Stop(`"context.target" ${targetError(target)}.`);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { commit } from "./run.mjs";
+import { applyToProject, commit } from "./run.mjs";
 import { git, read, shell, Stop, tail, write } from "./util.mjs";
 
 const ANGLES = [
@@ -188,8 +188,11 @@ export async function councilCommand(run) {
 		where = path.join(run.dir, "result.md");
 		write(where, text);
 	} else {
-		where = `branch tiny/${run.id}`;
-		git(run.repo, "branch", `tiny/${run.id}`, sha);
+		if (run.state.copy) where = applyToProject(run, "main", sha);
+		else {
+			where = `branch tiny/${run.id}`;
+			git(run.repo, "branch", `tiny/${run.id}`, sha);
+		}
 	}
 	run.save({ status: "done", result: where });
 	console.log(`\nWinner: ${summary.base}. ${summary.why ?? ""}\nGrafts: ${summary.grafts.join("; ") || "none"}\nResult: ${where}\nAll candidates: ${path.join(run.dir, "council")}`);

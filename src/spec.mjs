@@ -12,12 +12,37 @@ export function missingHeadings(text, headings, file) {
 
 export function parseTask(text) {
 	const title = /^#\s*(?:Task:\s*)?(.+)$/m.exec(text)?.[1].trim();
-	const test = /^\**Test:\**\s*`?([^`\n]+?)`?\s*$/m.exec(text)?.[1].trim();
+	// Also as a list item, in bold, or with a remark after the command.
+	const line = /^[ \t>*_-]*Test[*_]*:[*_]*[ \t]*(.+)$/m.exec(text)?.[1].trim();
+	const test = line && (/`([^`]+)`/.exec(line)?.[1] ?? line.replace(/`/g, "")).trim();
 	const files = [...(/^\**Files:\**\s*\n((?:\s*[-*] .+\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/[-*] `?([^`\s]+)/g)].map((m) => m[1]);
 	return { title, test, files };
 }
 
-const provesNothing = (test) => /^(true|:|exit 0|echo\b[^&|;]*)$/.test(test);
+const TRIVIAL = /^(true|\/bin\/true|:|exit 0|echo\b.*|printf\b.*|node -e 0|sh -c true)$/;
+/** True for a command that passes whatever the project does, such as `npm test || true`. */
+export function provesNothing(test) {
+	const last = test.replace(/'[^']*'|"[^"]*"/g, "Q").split(/;|\n/).map((s) => s.trim()).filter(Boolean).at(-1) ?? "";
+	return last.split("||").some((part) => part.split("&&").every((c) => TRIVIAL.test(c.trim())));
+}
+
+/** A task whose Test: is there but cannot be read would pass without it. */
+export function unreadableTest({ id, text, test }) {
+	if (test ? provesNothing(test) : /\bTest[*_]*:/.test(text)) {
+		return test ? `The test of task ${id} always passes, so it proves nothing: ${test}. Correct it first.` : `Task ${id} has a test that Tiny cannot read. Write it on the task as Test: \`command\`, with the backticks.`;
+	}
+}
+
+/** What is wrong with a spec in Tiny's own format. */
+export function tinySpecError(dir) {
+	const folder = path.join(dir, ".tiny", "tasks");
+	const error = missingHeadings(read(path.join(dir, ".tiny", "spec.md")), ["Behavior", "Interfaces", "Edge cases"], ".tiny/spec.md");
+	if (error) return error;
+	const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => f.endsWith(".md")) : [];
+	if (!names.length) return "No task files in .tiny/tasks/.";
+	if (names.length > 8) return `${names.length} tasks is too many. Merge or cut to 8 at most.`;
+	return names.map((f) => taskError(read(path.join(folder, f)), `.tiny/tasks/${f}`)).filter(Boolean).join("\n");
+}
 
 export function taskError(text, name) {
 	const { title, test, files } = parseTask(text);
@@ -43,7 +68,6 @@ function cleanTree(dir) {
 
 const tiny = {
 	async write(run, dir) {
-		const folder = path.join(dir, ".tiny", "tasks");
 		const suite = run.suite(dir);
 		await run.phase({
 			skill: "spec", role: run.config.phases.spec, cwd: dir,
@@ -52,14 +76,7 @@ const tiny = {
 				run.block(role, "Plan (.tiny/plan.md)", read(path.join(dir, ".tiny", "plan.md"))),
 				`Full test suite: ${suite ? `\`${suite}\`` : "none found"}`,
 			].join("\n\n"),
-			gate: () => {
-				const error = missingHeadings(read(path.join(dir, ".tiny", "spec.md")), ["Behavior", "Interfaces", "Edge cases"], ".tiny/spec.md");
-				if (error) return error;
-				const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => f.endsWith(".md")) : [];
-				if (!names.length) return "No task files in .tiny/tasks/.";
-				if (names.length > 8) return `${names.length} tasks is too many. Merge or cut to 8 at most.`;
-				return names.map((f) => taskError(read(path.join(folder, f)), `.tiny/tasks/${f}`)).filter(Boolean).join("\n");
-			},
+			gate: () => tinySpecError(dir),
 		});
 		// Planning may leave stray edits behind. Implementation starts from a clean tree.
 		cleanTree(dir);
@@ -69,7 +86,7 @@ const tiny = {
 		const names = fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => f.endsWith(".md")).sort() : [];
 		return names.map((id) => {
 			const text = read(path.join(folder, id));
-			const { title, test } = parseTask(text);
+			const { title = id.replace(/^\d+-|\.md$/g, "").replaceAll("-", " "), test } = parseTask(text);
 			return { id, title, group: title, text, test, done: (run.state.tasksDone ?? []).includes(id) };
 		});
 	},
@@ -77,7 +94,10 @@ const tiny = {
 	beforeCommit(run, _dir, task) {
 		run.save({ tasksDone: [...new Set([...(run.state.tasksDone ?? []), task.id])] });
 	},
-	adopt() {},
+	adopt(_run, dir) {
+		const error = tinySpecError(dir);
+		if (error) throw new Stop(`The edited spec has problems:\n${error}`);
+	},
 };
 
 /** Run the openspec CLI and return its JSON. It prints JSON on failure too. */
@@ -114,7 +134,7 @@ export function parseChecklist(text) {
 	const tasks = [];
 	let group = "Tasks";
 	let current;
-	for (const [line, raw] of text.split("\n").entries()) {
+	for (const [line, raw] of text.split(/\r?\n/).entries()) {
 		const heading = /^##\s+(.+?)\s*$/.exec(raw);
 		const box = /^\s*[-*]\s+\[([^\]]*)\]\s+(.+)$/.exec(raw);
 		if (heading) {
@@ -126,10 +146,14 @@ export function parseChecklist(text) {
 		} else if (current && /^\s+\S/.test(raw)) current.text += `\n${raw.trim()}`;
 		else current = undefined;
 	}
+	const seen = {};
 	return tasks.map((t) => {
-		const test = [...t.text.matchAll(/\bTest:\s*`([^`]+)`/g)].at(-1)?.[1].trim();
-		const plain = t.text.replace(/\s*\bTest:\s*`[^`]+`\.?/g, "").replace(/\s+/g, " ").trim();
-		return { ...t, id: /^[\d.]+/.exec(plain)?.[0] ?? `line ${t.line + 1}`, title: plain.split("\n")[0].slice(0, 100), plain, test };
+		const test = [...t.text.matchAll(/\bTest[*_]*:[*_]*\s*`([^`]+)`/g)].at(-1)?.[1].trim();
+		const plain = t.text.replace(/\s*[*_]*\bTest[*_]*:[*_]*\s*`[^`]+`\.?/g, "").replace(/\s+/g, " ").trim();
+		// Some lists start their numbers again under each heading.
+		const number = /^[\d.]+/.exec(plain)?.[0] ?? `line ${t.line + 1}`;
+		const nth = (seen[number] = (seen[number] ?? 0) + 1);
+		return { ...t, id: nth > 1 ? `${number}#${nth}` : number, title: plain.split("\n")[0].slice(0, 100), plain, test };
 	});
 }
 
@@ -144,10 +168,10 @@ export function checklistError(text) {
 
 const tasksFile = (dir, change) => path.join(changeDir(dir, change), "tasks.md");
 
-export function tickTask(dir, change, task) {
+export function tickTask(dir, change, task, done = true) {
 	const file = tasksFile(dir, change);
 	const lines = read(file).split("\n");
-	lines[task.line] = lines[task.line].replace(/\[[^\]]*\]/, "[x]");
+	lines[task.line] = lines[task.line].replace(/\[[^\]]*\]/, done ? "[x]" : "[ ]");
 	write(file, lines.join("\n"));
 }
 
@@ -284,10 +308,10 @@ const openspecFramework = {
 		return [readPath(root, "specs/**/*.md"), read(path.join(root, "design.md"))].filter(Boolean).join("\n\n");
 	},
 
-	beforeCommit(run, dir, task) {
+	beforeCommit(run, dir, task, from = "HEAD") {
 		const { change } = run.state;
-		// The implementer must not change the spec it is held to.
-		git(dir, "checkout", "-q", "HEAD", "--", changeDir(dir, change));
+		// The implementer must not change the spec it is held to, not even in a commit of its own.
+		git(dir, "checkout", "-q", from, "--", changeDir(dir, change));
 		if (!task) return;
 		tickTask(dir, change, task);
 	},

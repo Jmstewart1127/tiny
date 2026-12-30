@@ -29,8 +29,8 @@ Do not change the code that has the bug. Do not fix anything yet.
 ```
 
 - `test`: one command that runs the new test, and as little else as possible.
-- `files`: every test or fixture file you added or changed. They are locked in stage 2.
-- `expect`: a piece of the failure output, copied exactly, that shows the bug itself.
+- `files`: every test or fixture file you added or changed. Name files, not folders. They are locked in stage 2, and so is everything in `.tiny/repro/`.
+- `expect`: a piece of the failure output, copied exactly, that shows the bug itself. A word that any failure prints, such as `Error` or `SyntaxError`, is refused.
 
 **If a test is impractical**, because it needs heavy setup, mostly mocks, or slow outside systems, do not force one. Write a small script in `.tiny/repro/` that exits non-zero while the bug exists. Use it as `test`, with `"files": []`, and say why in `"impractical"`. If even that is impossible, write only `"impractical"`.
 
@@ -46,4 +46,4 @@ Rules:
 - If the test itself turns out to be wrong, do not edit it. Say why in `.tiny/blocked.md` and stop.
 - If you cannot reproduce the bug, write what you tried and what you need to know to `.tiny/blocked.md` and stop.
 - If the same fix fails twice, look for a different cause.
-- Do not commit, push or switch branches. Tiny commits the test and the fix together.
+- Do not commit, push or switch branches. Tiny commits the test and the fix together, if this is a git repository.

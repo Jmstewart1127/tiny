@@ -4,7 +4,7 @@ import { loadConfig } from "./config.mjs";
 import { gitCli, pullRequestState } from "./forge.mjs";
 import { Run } from "./run.mjs";
 import { changeDir, openspec } from "./spec.mjs";
-import { git, read, Stop } from "./util.mjs";
+import { git, read, Stop, tryGit } from "./util.mjs";
 
 /** Every "capability > requirement > scenario" in the main specs. */
 export function scenarios(repo) {
@@ -38,7 +38,8 @@ export function archive(repo, change, { force = false } = {}) {
 	if (!/^[\w.-]+$/.test(change) || change === "archive" || !fs.existsSync(changeDir(repo, change))) {
 		throw new Stop(`There is no change called "${change}" in openspec/changes/. If its pull request was just merged, pull first.`);
 	}
-	if (git(repo, "status", "--porcelain", "--", "openspec")) throw new Stop("openspec/ has uncommitted changes. Commit them first, so the archive can be reviewed and undone on its own.");
+	const inGit = tryGit(repo, "rev-parse", "--git-dir");
+	if (inGit && git(repo, "status", "--porcelain", "--", "openspec")) throw new Stop("openspec/ has uncommitted changes. Commit them first, so the archive can be reviewed and undone on its own.");
 	const { open, known } = unmerged(repo, change);
 	if (open.length && !force) throw new Stop(`Not archiving before the work is merged:\n${open.map((o) => `- ${o}`).join("\n")}\nTo archive anyway, add --force.`);
 
@@ -61,6 +62,6 @@ export function archive(repo, change, { force = false } = {}) {
 	if (!known) console.log("No Tiny pull request is on record for this change, so whether it was merged was not checked.");
 	if (lost.length) console.log(`\nCHECK: these scenarios are no longer in the main specs. OpenSpec's merge can drop or rename them by mistake:\n${lost.map((s) => `- ${s}`).join("\n")}`);
 	if (bad.length) console.log(`\nCHECK: these main specs no longer validate:\n${bad.map((i) => `- ${i.id}: ${i.issues.map((x) => x.message).join(" ")}`).join("\n")}`);
-	console.log(`\nNothing is committed. Review with: git status openspec && git diff openspec\nTo undo: git restore openspec, then delete the new files git status lists.`);
+	if (inGit) console.log(`\nNothing is committed. Review with: git status openspec && git diff openspec\nTo undo: git restore openspec, then delete the new files git status lists.`);
 	if (lost.length || bad.length) process.exitCode = 2;
 }

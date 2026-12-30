@@ -4,6 +4,9 @@ import { git, read, shell, Stop, tail } from "./util.mjs";
 
 const FILE = ".tiny/review.json";
 
+/** The task that fixes proven findings. */
+export const fixText = (blockers) => `# Task: Fix these review findings\n\nEach has a command that fails now and must exit 0 when fixed. Fix the code, not the check. Add a regression test for each.\n\n${blockers.map((f) => `## ${f.title}\nFile: ${f.file ?? "unknown"}\nWhy: ${f.why ?? ""}\nTest: \`${f.check}\`\nOutput now:\n${f.output}`).join("\n\n")}`;
+
 export function parseFindings(dir) {
 	const text = read(path.join(dir, FILE));
 	if (!text) return { error: `${FILE} was not written.` };
@@ -40,6 +43,7 @@ export async function reviewChange(run, { dir, skill, roles, brief, dropUnproven
 	for (const role of roles) {
 		fs.rmSync(path.join(dir, FILE), { force: true });
 		let found = [];
+		let extra = [];
 		try {
 			await run.phase({
 				skill, role, cwd: dir, brief,
@@ -58,13 +62,16 @@ export async function reviewChange(run, { dir, skill, roles, brief, dropUnproven
 			run.log("reviewer dropped out", { message: `${role}: ${error.message}` });
 			continue;
 		} finally {
+			extra = git(dir, "ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
 			// Reviewers must not change the code. This worktree is Tiny's own, and all work in it is committed.
 			git(dir, "reset", "-q", "--hard");
 			git(dir, "clean", "-fdq");
 		}
 		for (const finding of found) {
 			if (finding.severity === "blocker") {
-				const { proven, output } = await proves(dir, finding.check);
+				// A script outside .tiny/repro is gone by now, and its absence proves nothing.
+				const lost = extra.find((f) => finding.check.includes(f));
+				const { proven, output } = lost ? { proven: false, output: `${lost} was not in .tiny/repro/` } : await proves(dir, finding.check);
 				finding.output = tail(output, 800);
 				if (!proven) {
 					run.log("finding not proven", { message: `${finding.title} (${finding.check})`, by: role });
@@ -89,6 +96,10 @@ export async function debrief(run) {
 	const { goal, options } = run.state;
 	const base = options.base;
 	const dir = await run.worktree("debrief", { dirty: true });
+	// Without its dependencies every check would fail, and so seem to prove something.
+	const suite = run.suite(dir);
+	const before = suite ? await shell(suite, dir) : { code: 0 };
+	if (before.code !== 0) throw new Stop(`The test suite fails in a fresh copy of your changes, so checks would prove nothing.\nCommand: ${suite}\n${tail(before.output)}\n\nFix it, or if it only lacks dependencies, set "setup" (for example "npm ci").`);
 	const diff = git(dir, "diff", base, "HEAD");
 	if (!diff) throw new Stop(`There are no changes compared with ${base.slice(0, 10)}. Use --base <ref> to choose another starting point.`);
 	run.save({ phase: "debrief" });

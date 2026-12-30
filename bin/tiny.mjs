@@ -15,6 +15,7 @@ import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
 import { checkSpec, initOpenspec, startSpec } from "../src/spec-step.mjs";
+import { step } from "../src/step.mjs";
 import { checkTdd, startTdd } from "../src/tdd.mjs";
 import { changeDiff, finishTask, nextTask, ownTask } from "../src/task.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
@@ -39,11 +40,12 @@ const HELP = `tiny: a development loop for local models
   tiny models [search]            list local models, whether they are up, and their real window
   tiny doctor                     check the setup, and ask each model for a reply
 
-  tiny run "goal"                 plan, spec, implement, review, ship, retro
+  tiny run "goal"                 plan, spec, implement, review, ship, retro, without questions, in a separate copy.
+                                  In pi, /tiny "goal" does it in the open session instead, and asks as it goes
       --council                     several models compete on the plan
       --debrief                   several models attack the change in review
       --change <name>             build an OpenSpec change you already have, instead of planning one
-      --chain                     one draft PR per task group, each based on the one before
+      --chain                     one draft PR per task group, each based on the one before. Needs git
       --pause-after plan|spec     stop there so you can read and edit it, then resume
       --detach                    run in the background
   tiny resume [id] [--detach]     continue a stopped or paused run
@@ -55,7 +57,7 @@ const HELP = `tiny: a development loop for local models
       --check                     check it, and give the next part
       --init                      create the openspec/ folder first
   tiny task [change]              show the next unfinished task, to do by hand in your checkout
-      --done <id>                 run its test and the full suite. If they pass, tick it off and commit it
+      --done <id>                 run its test and the full suite. If they pass, tick it off, and commit it in a git repository
       --own "..."                 a task in your own words instead of one from a list
   tiny tdd ["the bug"]            fix a bug test-first, by hand. Without a bug, goes on with the last one
       --check                     check that the test fails, or later that the fix passes it
@@ -145,6 +147,7 @@ const COMMANDS = {
 	debrief() {
 		const repo = repoRoot();
 		const main = tryGit(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") ?? ["main", "master"].find((b) => tryGit(repo, "rev-parse", "--verify", "-q", b));
+		if (!tryGit(repo, "rev-parse", "HEAD")) throw new Stop("A debrief compares with an earlier commit, and there is none here. Use the tiny-debrief skill instead.");
 		const base = flags.base ? git(repo, "rev-parse", `${flags.base}^{commit}`) : (main && tryGit(repo, "merge-base", main, "HEAD")) || git(repo, "rev-parse", "HEAD");
 		return start("debrief", { base });
 	},
@@ -203,6 +206,8 @@ const COMMANDS = {
 		console.log(result.status === "task" ? `${result.brief}\n\nWhen it is finished: tiny task${flags.own ? "" : rest[0] ? ` ${rest[0]}` : ""} --done "${result.id}"` : result.message);
 		if (["failed", "blocked", "choose"].includes(result.status)) process.exitCode = 1;
 	},
+	/** For the pi extension. Prints JSON. */
+	step: async () => console.log(JSON.stringify(await step(...rest))),
 	diff: () => console.log(changeDiff()),
 	proposals: () => showProposals(Run.open(repoRoot(), rest[0])),
 	approve() {
@@ -216,15 +221,15 @@ const COMMANDS = {
 	async models() {
 		if (flags.phase) {
 			// For the pi extension: this phase's models in order, without those whose server is down.
-			const config = loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel"));
+			const config = loadConfig(repoRoot());
 			const role = config.phases[flags.phase];
 			if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
 			const list = models(config, role).filter((m) => m.harness === "pi");
 			const down = (await localModels("pi", list.map((m) => m.model.split("/")[0]))).filter((m) => m.state === "down").map((m) => m.model);
-			const pick = (up) => list.filter((m) => up !== down.includes(m.model)).map(({ model, effort }) => ({ model, effort }));
+			const pick = (up) => list.filter((m) => up !== down.includes(m.model)).map(({ model, effort, target }) => ({ model, effort, target }));
 			return console.log(JSON.stringify({ role, models: pick(true), down: pick(false) }));
 		}
-		const harness = flags.harness ?? loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel")).harness;
+		const harness = flags.harness ?? loadConfig(repoRoot()).harness;
 		if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
 		if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));
 		return listModels(harness, text);
@@ -315,7 +320,7 @@ const COMMANDS = {
 	},
 	async doctor() {
 		const repo = tryGit(process.cwd(), "rev-parse", "--show-toplevel");
-		const config = loadConfig(repo);
+		const config = loadConfig(repoRoot());
 		let bad = false;
 		const say = (ok, line) => {
 			if (!ok) bad = true;
@@ -363,7 +368,7 @@ const COMMANDS = {
 		if (bad) process.exitCode = 1;
 	},
 	"install-opencode"() {
-		const target = path.join(os.homedir(), ".config", "opencode");
+		const target = path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "opencode");
 		const links = [["opencode/commands/tiny.md", "commands/tiny.md"], ...fs.readdirSync(path.join(ROOT, "skills")).map((s) => [`skills/${s}`, `skills/${s}`])];
 		for (const [from, to] of links) {
 			const dest = path.join(target, to);
