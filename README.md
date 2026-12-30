@@ -174,7 +174,7 @@ Each role takes one model or a list. Tiny uses the first that answers, and tries
 - **planner**: plan, spec, review, retro, and judging.
 - **workhorse**: implement and ship.
 
-A fallback covers a model that does not answer. The oracle covers one that answers but cannot do the work. Some local servers answer with whatever model is loaded, whichever one was asked for, and Tiny cannot see that.
+A fallback covers a model that does not answer, or answers with an error, also in the middle of a step. In your pi session, a model that its server does not list goes last. The oracle covers one that answers but cannot do the work. Some local servers answer with whatever model is loaded, whichever one was asked for, and Tiny cannot see that.
 
 ### Effort
 

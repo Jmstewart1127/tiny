@@ -170,3 +170,36 @@ test("pi: tiny-handoff opens a new session itself, with a prompt the user can ed
 	assert.match(fs.readFileSync(path.join(handoffs, fs.readdirSync(handoffs)[0]), "utf8"), /^# Handoff[\s\S]*- Goal: now do it for teams[\s\S]*EDITED-BY-USER/);
 	assert.equal(fs.existsSync(path.join(w.repo, ".tiny", "handoff.md")), false);
 });
+
+test("pi: a step falls back when the server does not have its model, before it starts and while it works", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	for (const listed of [["stub"], ["stub", "gone"]]) {
+		const w = await world(t, { stub: { gone: ["gone", "gone-too"], listed } });
+		const file = path.join(w.env.PI_CODING_AGENT_DIR, "models.json");
+		const config = JSON.parse(fs.readFileSync(file, "utf8"));
+		const [stub] = config.providers.stub.models;
+		stub.contextWindow = 65536;
+		config.providers.stub.models.push({ ...stub, id: "gone", name: "gone" }, { ...stub, id: "gone-too", name: "gone-too" });
+		fs.writeFileSync(file, JSON.stringify(config));
+		await w.tiny("setup", "--planner", "stub/stub", "--workhorse", "stub/gone@65536", "--workhorse", "stub/stub@65536@low", "--target", "60%");
+		const { tasks } = openspecChange(w);
+		const pi = rpc(t, w);
+		pi.send("/skill:tiny-implement");
+		await pi.until(/last task in slugs/);
+		assert.match(tasks(), /\[x\] 1\.1[\s\S]*\[x\] 2\.1/);
+		const said = pi.said.join("\n");
+		const tried = w.stub.calls.filter((c) => c.failed).length;
+		if (listed.includes("gone")) {
+			assert.match(said, /stub\/gone failed: [\s\S]*not found/);
+			assert.equal(tried, 1, "it is not asked again, also not in the next session");
+		} else {
+			assert.match(said, /does not list stub\/gone/);
+			assert.equal(tried, 0);
+		}
+		assert.doesNotMatch(said, /is not done yet/, "a model's error is not a failed task");
+
+		await w.tiny("setup", "--workhorse", "stub/gone-too@65536");
+		pi.send("/skill:tiny-implement add a thing");
+		await pi.until(/No other model of your workhorse is available/);
+		assert.equal(w.stub.calls.filter((c) => c.model === "gone-too").length, 1);
+	}
+});

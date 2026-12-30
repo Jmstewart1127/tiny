@@ -30,6 +30,7 @@ const BIN_FOLDER = path.join(path.dirname(BIN), "path");
 const PHASE_OF: Record<string, string> = { plan: "plan", spec: "spec", implement: "implement", tdd: "implement", review: "review", debrief: "review", ship: "ship", retro: "retro" };
 const MAX_TRIES = 2;
 const MAX_REFRESHES = 4;
+const FAILED_MS = 10 * 60_000;
 const MAX_REVIEWS = 2;
 const TASKS = ".tiny/tasks";
 /** The name under which the implement skill fixes what a review found. */
@@ -51,6 +52,13 @@ interface SpecStep {
 	change?: string;
 	id?: string;
 	brief?: string;
+}
+
+/** One of the models of a role. */
+interface Choice {
+	model: string;
+	effort?: string;
+	target?: number;
 }
 
 /** What a session is working on. Only an implement step has a task. */
@@ -81,6 +89,8 @@ interface Shared {
 	pending?: Pending;
 	/** True while /tiny drives this pi. The work itself is in .tiny/flow.json. */
 	flow?: boolean;
+	/** Models that answered with an error, and when. They are tried last for a while. */
+	failed?: Record<string, number>;
 	/** Background runs to report on. */
 	runs?: { cwd: string; id: string; since: number; oldPid?: number }[];
 }
@@ -276,21 +286,31 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	/** A skill runs on the session's model, so switch to the one set for its role. It stays switched, so that answers to the skill's questions reach the same model. False when the user would rather not go on. */
+	const hasFailed = ({ model }: Choice) => Date.now() - (shared.failed?.[model] ?? 0) < FAILED_MS;
+
+	/** Switch the session to a model. False if pi cannot use it. */
+	async function useModel({ model, effort, target }: Choice, skill: string, role: string, ctx: ExtensionContext) {
+		const slash = model.indexOf("/");
+		const found = ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
+		const same = ctx.model && `${ctx.model.provider}/${ctx.model.id}` === model && (!effort || pi.getThinkingLevel() === effort);
+		if (!found || (!same && !(await pi.setModel(found)))) return false;
+		limit = { model, target };
+		if (same) return true;
+		if (effort) pi.setThinkingLevel(effort as Parameters<typeof pi.setThinkingLevel>[0]);
+		ctx.ui.notify(`tiny-${skill} uses the ${role}: ${model}${effort ? `, ${effort} effort` : ""}. The session stays on it. Change it with /model.`, "info");
+		return true;
+	}
+
 	async function useRole(skill: string, ctx: ExtensionContext): Promise<boolean> {
 		try {
-			const { role, models, down } = JSON.parse(await tiny(ctx.cwd, ["models", "--phase", PHASE_OF[skill]]));
-			const use = async ({ model, effort, target }: { model: string; effort?: string; target?: number }) => {
-				const slash = model.indexOf("/");
-				const found = ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
-				const same = ctx.model && `${ctx.model.provider}/${ctx.model.id}` === model && (!effort || pi.getThinkingLevel() === effort);
-				if (!found || (!same && !(await pi.setModel(found)))) return false;
-				limit = { model, target };
-				if (same) return true;
-				if (effort) pi.setThinkingLevel(effort as Parameters<typeof pi.setThinkingLevel>[0]);
-				ctx.ui.notify(`tiny-${skill} uses the ${role}: ${model}${effort ? `, ${effort} effort` : ""}. The session stays on it. Change it with /model.`, "info");
+			const { role, models, down, unlisted } = JSON.parse(await tiny(ctx.cwd, ["models", "--phase", PHASE_OF[skill]]));
+			const use = (choice: Choice) => useModel(choice, skill, role, ctx);
+			for (const choice of [...models.filter((m: Choice) => !hasFailed(m)), ...models.filter(hasFailed)]) {
+				if (!(await use(choice))) continue;
+				const missing = unlisted.filter((m: string) => m !== choice.model);
+				if (missing.length) ctx.ui.notify(`Its server does not list ${missing.join(" or ")}, so it was not tried first.`, "info");
 				return true;
-			};
-			for (const model of models) if (await use(model)) return true;
+			}
 			// Going on would quietly use another model, perhaps a hosted one, so ask first.
 			const now = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "the current model";
 			if (ctx.hasUI) {
@@ -309,6 +329,25 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`tiny-${skill} stays on the current model. ${(error as Error).message}`, "warning");
 		}
 		return true;
+	}
+
+	/** The model stopped with an error, so its work says nothing. Go on with the next model of the role, if there is one. */
+	async function modelFailed(error: string, ctx: ExtensionContext) {
+		const { skill } = work!;
+		const now = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "The model";
+		note("model failed", ctx, error);
+		(shared.failed ??= {})[now] = Date.now();
+		ctx.ui.notify(`${now} failed: ${error.slice(0, 500)}`, "warning");
+		const { role, models } = JSON.parse(await tiny(ctx.cwd, ["models", "--phase", PHASE_OF[skill]]));
+		if (!ctx.isIdle()) return;
+		for (const choice of models.filter((m: Choice) => m.model !== now && !hasFailed(m))) {
+			if (!(await useModel(choice, skill, role, ctx))) continue;
+			if (overTarget(ctx)) return refresh(ctx);
+			return pi.sendUserMessage("The last model stopped with an error. Go on with the work above from where it stopped, under the same rules.");
+		}
+		await hold(ctx);
+		const goOn = halt(ctx, "stopped");
+		ctx.ui.notify(`No other model of your ${role} is available, so Tiny stopped here. Nothing is lost. Start the model or choose another with /tiny setup, then run ${goOn ?? `/skill:tiny-${skill}`}.`, "warning");
 	}
 
 	async function findTask(name: string, ctx: ExtensionContext): Promise<Task | "finished" | undefined> {
@@ -1094,6 +1133,17 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_settled", async (event, ctx) => {
 		if (full) return refresh(ctx);
+		const last = (ctx.sessionManager.getBranch() as any[]).findLast((e) => e.type === "message")?.message;
+		if (work && !event.aborted && last?.role === "assistant") {
+			if (last.stopReason === "error") {
+				try {
+					return await modelFailed(last.errorMessage || "no reason given", ctx);
+				} catch (error) {
+					return ctx.ui.notify(`Could not switch models. ${(error as Error).message}`, "error");
+				}
+			}
+			if (ctx.model && shared.failed) delete shared.failed[`${ctx.model.provider}/${ctx.model.id}`];
+		}
 		const goOn = flowOf(ctx) ? "/tiny" : undefined;
 		if (event.aborted) {
 			note("interrupted", ctx);

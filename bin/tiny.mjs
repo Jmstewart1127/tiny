@@ -221,13 +221,15 @@ const COMMANDS = {
 	async models() {
 		if (flags.phase) {
 			// For the pi extension: this phase's models in order, without those whose server is down.
+			// A model that its server does not list goes last. It may still work, since some servers load on demand.
 			const config = loadConfig(repoRoot());
 			const role = config.phases[flags.phase];
 			if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
 			const list = models(config, role).filter((m) => m.harness === "pi");
-			const down = (await localModels("pi", list.map((m) => m.model.split("/")[0]))).filter((m) => m.state === "down").map((m) => m.model);
-			const pick = (up) => list.filter((m) => up !== down.includes(m.model)).map(({ model, effort, target }) => ({ model, effort, target }));
-			return console.log(JSON.stringify({ role, models: pick(true), down: pick(false) }));
+			const local = await localModels("pi", list.map((m) => m.model.split("/")[0]));
+			const those = (test) => list.filter((m) => test(local.find((l) => l.model === m.model) ?? {})).map(({ model, effort, target }) => ({ model, effort, target }));
+			const unlisted = those((l) => l.unlisted);
+			return console.log(JSON.stringify({ role, models: [...those((l) => l.state !== "down" && !l.unlisted), ...unlisted], down: those((l) => l.state === "down"), unlisted: unlisted.map((m) => m.model) }));
 		}
 		const harness = flags.harness ?? loadConfig(repoRoot()).harness;
 		if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");

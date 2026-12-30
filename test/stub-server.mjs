@@ -14,7 +14,7 @@ const TEST = `import test from "node:test";\nimport assert from "node:assert";\n
 /** An OpenAI-compatible server that plays a small model with typical mistakes. */
 const HANDOFF = "## Context\nFORWARDED-FACT\n\n## Task\nWrite slugify";
 
-export function startStub({ asks = false, weak = false, lone = false } = {}) {
+export function startStub({ asks = false, weak = false, lone = false, gone = [], listed = ["stub"] } = {}) {
 	const calls = [];
 	const seen = {};
 	const once = (key) => !seen[key] && (seen[key] = true);
@@ -59,7 +59,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			return { run: `${file("titles.mjs", "export const title = (s) => s.toUpperCase();")}\n${file("titles.test.mjs", 'import test from "node:test";\nimport "./titles.mjs";\ntest("titles", () => {});')}` };
 		}
 		if (weak && is("Implement") && model !== "wise") return null;
-		if (prompt.trimStart().startsWith("Your conversation was compacted")) {
+		if (/^(Your conversation was compacted|The last model stopped with an error)/.test(prompt.trimStart())) {
 			return toolResults ? null : { run: `${file("index.mjs", 'export const slugify = (s) => s.toLowerCase().replaceAll(" ", "-");')}\n${file("index.test.mjs", TEST)}` };
 		}
 		if (is("Implement")) {
@@ -101,9 +101,14 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			if (!req.url.includes("chat/completions")) {
 				res.setHeader("content-type", "application/json");
 				if (req.url === "/props") return res.end('{"default_generation_settings":{"n_ctx":24576}}');
-				return res.end('{"object":"list","data":[{"id":"stub","object":"model"}]}');
+				return res.end(JSON.stringify({ object: "list", data: listed.map((id) => ({ id, object: "model" })) }));
 			}
 			const { messages, tools, model, reasoning_effort } = JSON.parse(body);
+			if (gone.includes(model)) {
+				calls.push({ prompt: "", model, failed: true });
+				res.writeHead(404, { "content-type": "application/json" });
+				return res.end(`{"error":{"message":"model ${model} not found","code":"model_not_found"}}`);
+			}
 			const textOf = (m) => (typeof m.content === "string" ? m.content : (m.content ?? []).map((c) => c.text ?? "").join("\n"));
 			const lastUser = messages.findLastIndex((m) => m.role === "user");
 			const prompt = textOf(messages[lastUser] ?? {});
