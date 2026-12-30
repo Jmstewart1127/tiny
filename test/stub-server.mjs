@@ -12,6 +12,8 @@ const file = (name, body) => `mkdir -p "$(dirname ${name})" && cat > ${name} <<'
 const TEST = `import test from "node:test";\nimport assert from "node:assert";\nimport { slugify } from "./index.mjs";\ntest("slugify", () => assert.equal(slugify("A b"), "a-b"));`;
 
 /** An OpenAI-compatible server that plays a small model with typical mistakes. */
+const HANDOFF = "## Context\nFORWARDED-FACT\n\n## Task\nWrite slugify";
+
 export function startStub({ asks = false, weak = false, lone = false } = {}) {
 	const calls = [];
 	const seen = {};
@@ -23,7 +25,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 		const prompt = raw.replace(/^<skill [^>]*>\nReferences [^\n]*\n+/, "");
 		const is = (heading) => prompt.trimStart().startsWith(`# ${heading}\n`);
 		if (prompt.startsWith("WHERE-IS-TINY")) return toolResults ? null : { run: "command -v tiny > where.txt; tiny --help > help.txt" };
-		if (is("Handoff")) return toolResults ? null : { run: file(".tiny/handoff.md", "## Goal\nslugify\n## Done\n- nothing\n## State\nFORWARDED-FACT\n## Next\n1. Write slugify\n## Learned\n- none") };
+		if (is("Handoff")) return toolResults ? null : { run: file(".tiny/handoff.md", HANDOFF) };
 		if (is("Frame the council")) return toolResults ? null : { run: file(".tiny/rubric.md", "- small\n- tested\n- handles empty input") };
 		if (is("Council candidate")) {
 			if (toolResults || (lone && !prompt.includes("Make the smallest change"))) return null;
@@ -110,7 +112,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			calls.push({ prompt, model, effort: reasoning_effort, tools: tools?.length ?? 0, toolResults, ran: step?.run });
 			const delta = step
 				? { role: "assistant", tool_calls: [{ index: 0, id: `call_${calls.length}`, type: "function", function: { name: "bash", arguments: JSON.stringify({ command: step.run, description: "stub" }) } }] }
-				: { role: "assistant", content: "Finished." };
+				: { role: "assistant", content: prompt.startsWith("## Conversation History") ? HANDOFF : "Finished." };
 			const total = step?.tokens ?? 1000;
 			const base = { id: "x", object: "chat.completion.chunk", created: 1, model: "stub" };
 			res.writeHead(200, { "content-type": "text/event-stream" });

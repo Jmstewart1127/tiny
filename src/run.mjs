@@ -230,7 +230,7 @@ export class Run {
 			}
 			const handoff = await this.handoff({ role, cwd, result, sessionDir });
 			next = {
-				prompt: `${base}\n\n# Handoff from the previous session\n\nThis work is already under way. Continue from "Next".\n\n${handoff}`,
+				prompt: `${base}\n\n# Handoff from the previous session\n\nThis work is already under way. Continue from "Task".\n\n${handoff}`,
 				session: randomUUID(),
 				resume: false,
 			};
@@ -248,10 +248,10 @@ export class Run {
 			managed: true,
 		});
 		let text = read(file).trim();
-		const good = /^## Next/m.test(text) && /^## State/m.test(text);
+		const good = /^## Context/m.test(text) && /^## Task/m.test(text);
 		if (!good) {
 			// Fall back to facts the script can read, so the work is not lost.
-			text = `## State\nThe previous session ran out of context. Files it changed:\n${git(cwd, "status", "--short") || "(none)"}\n\nIts last message:\n${tail(result.text, 1500) || "(none)"}\n\n## Next\n1. Read those files with \`git diff\`, then continue the task.`;
+			text = `## Context\nThe previous session ran out of context. Files it changed:\n${git(cwd, "status", "--short") || "(none)"}\n\nIts last message:\n${tail(result.text, 1500) || "(none)"}\n\n## Task\nRead those files with \`git diff\`, then continue the task.`;
 		}
 		text = text.slice(0, Math.floor(role.target * 0.1 * 3.5));
 		const count = this.events.filter((e) => e.type === "handoff").length + 1;

@@ -8,15 +8,16 @@
  *   /tiny status          where the work stands, and background runs. Most other tiny commands work too
  *   /skill:tiny-<step>    one step on its own. Tiny switches to the model of its role, and checks the result
  *   /tiny-next [change]   start the next task in a new session
- * A Tiny step whose context reaches its target continues in a new session, through /handoff if pi-handoff-md
- * is installed. In other sessions it only says so, once.
+ *   /tiny-handoff [goal]  continue in a new session. Opens /handoff if pi-handoff-md is installed, or does the same itself
+ * A Tiny step whose context reaches its target continues in a new session the same way. In other sessions it only says so, once.
  */
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseTiny } from "../src/args.mjs";
 import { chain, edit, fit, isManaged, ownSkill, projectCopy, projectRoot, readProposals, readSession, sessionsIn, transcript, usedSkills, withoutFrontmatter } from "../src/skill-retro.mjs";
 import { records, save, trouble } from "../src/telemetry.mjs";
@@ -213,11 +214,26 @@ export default function (pi: ExtensionAPI) {
 		return { action: "handled" };
 	});
 
+	pi.registerCommand("tiny-handoff", {
+		description: "Continue in a new session, with a handoff you can edit. Add what the new session should do",
+		handler: async (input, ctx) => {
+			const [, write, goal] = /^\s*(--write(?=\s|$))?\s*([\s\S]*?)\s*$/.exec(input)!;
+			if (!ctx.hasUI) return ctx.ui.notify("A handoff opens a new session for you to go on in, so it needs an open pi session.", "warning");
+			if (!write) return askedToHandOff(goal, ctx);
+			await writeHandoff(goal || "Continue the work from the previous session where it left off.", ctx);
+		},
+	});
+	pi.on("input", async (event, ctx) => {
+		const [skill, goal] = /^\/skill:tiny-handoff(?:\s+([\s\S]*))?$/.exec(event.text) ?? [];
+		if (!ctx.hasUI || !skill) return;
+		askedToHandOff((goal ?? "").trim(), ctx);
+		return { action: "handled" };
+	});
+
 	// What this session is doing for Tiny. A new session gets a new instance of all this.
 	let work: Work | undefined;
 	let tries = 0;
 	let full = false;
-	let writing = false;
 	let warned = false;
 	/** Nobody works on the task: what changes now is the user's. */
 	let paused = false;
@@ -355,7 +371,7 @@ export default function (pi: ExtensionAPI) {
 			if (/^\/skill:tiny-/.test(event.text)) shared.flow = false;
 		}
 		const pending = shared.pending;
-		// /handoff from pi-handoff-md opened this session. Its message becomes the skill's input.
+		// A handoff opened this session. Its message becomes the skill's input.
 		if (pending && !pending.carry && event.text.includes(`Previous session: ${pending.previous}`)) {
 			pending.carry = event.text;
 			send(`/skill:tiny-${pending.skill} ${pending.list ?? pending.request ?? ""}`.trim());
@@ -604,26 +620,94 @@ export default function (pi: ExtensionAPI) {
 		pi.sendUserMessage(result.status === "green" ? result.brief : `This stage is not done. Fix it, then stop.\n\n${result.message}`);
 	}
 
+	/** The user's own /handoff, from pi-handoff-md, which only works in the terminal interface. */
+	const hasHandoff = (ctx: ExtensionContext) => ctx.mode === "tui" && pi.getCommands().some((c) => c.name === "handoff" && c.source === "extension");
+
 	/** Continue in a session with an empty context. `goal` is what the next session is for. */
-	function handOff(goal: string, next: Omit<Pending, "previous">, needsNotes: boolean, ctx: ExtensionContext) {
+	function handOff(goal: string, next: Omit<Pending, "previous">, ctx: ExtensionContext) {
 		shared.pending = { ...next, previous: ctx.sessionManager.getSessionFile() ?? "(ephemeral)" };
-		// The user's own /handoff, from pi-handoff-md, which only works in the terminal interface.
-		if (ctx.mode === "tui" && pi.getCommands().some((c) => c.name === "handoff" && c.source === "extension")) {
-			return send(`/handoff ${goal}`);
-		}
-		if (!needsNotes) return send("/tiny-next --handoff");
-		writing = true;
-		fs.rmSync(tinyFile(ctx.cwd, "handoff.md"), { force: true });
-		send("/skill:tiny-handoff");
+		send(`${hasHandoff(ctx) ? "/handoff" : "/tiny-handoff --write"} ${goal}`);
+	}
+
+	/** Hand off the step in progress, so that the new session goes on with it. */
+	function passOn(ctx: ExtensionContext, refreshes: number, problem = "") {
+		const { skill, task, change, request } = work!;
+		const what = task ? `Finish task ${task.id} of ${task.list}: ${task.title}.` : change ? `Continue writing the OpenSpec change ${change}.` : `Continue the tiny-${skill} step where it left off.${request ? ` It is about: ${request}` : ""}`;
+		handOff(`${what}${problem && ` Its check fails: ${problem.slice(0, 500)}`}`.replace(/\s+/g, " "), { skill, list: task?.list ?? change, request, refreshes }, ctx);
 	}
 
 	function refresh(ctx: ExtensionContext, problem = "") {
 		full = false;
 		if (!work) return;
 		if (work.refreshes >= MAX_REFRESHES) return ctx.ui.notify(`This step has filled its context ${MAX_REFRESHES + 1} times, so Tiny stopped here. It is probably too big for one step.`, "warning");
-		const { skill, task, change, request, refreshes } = work;
-		const what = task ? `Finish task ${task.id} of ${task.list}: ${task.title}.` : change ? `Continue writing the OpenSpec change ${change}.` : `Continue the tiny-${skill} step where it left off.${request ? ` It is about: ${request}` : ""}`;
-		handOff(`${what}${problem && ` Its check fails: ${problem.slice(0, 500)}`}`.replace(/\s+/g, " "), { skill, list: task?.list ?? change, request, refreshes: refreshes + 1 }, true, ctx);
+		passOn(ctx, work.refreshes + 1, problem);
+	}
+
+	/** The user asked for a handoff. Without a goal, a step in progress goes on as that step. */
+	function askedToHandOff(goal: string, ctx: ExtensionContext) {
+		if (!ctx.isIdle()) return ctx.ui.notify("The model is still working. Press Esc first.", "warning");
+		if (!goal && work && !work.retro) return passOn(ctx, work.refreshes);
+		shared.pending = undefined;
+		shared.flow = false;
+		send(`${hasHandoff(ctx) ? "/handoff" : "/tiny-handoff --write"} ${goal}`.trim());
+	}
+
+	/** What /handoff from pi-handoff-md does, for a pi without it. */
+	async function writeHandoff(goal: string, ctx: ExtensionCommandContext) {
+		const stay = (why: string, type: "info" | "error" = "info") => {
+			shared.pending = undefined;
+			if (work) halt(ctx, "paused");
+			ctx.ui.notify(`${why} The work stays in this session.`, type);
+		};
+		if (!ctx.model) return stay("No model is selected.", "error");
+		// Loaded here, since only pi can provide it.
+		const { BorderedLoader, buildSessionContext, convertToLlm, serializeConversation } = await import("@earendil-works/pi-coding-agent");
+		const { messages } = buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
+		if (!messages.length) return stay("There is no conversation to hand off.");
+		const conversation = serializeConversation(convertToLlm(messages));
+		const own = projectCopy(projectRoot(ctx.cwd), "tiny-handoff");
+		const skill = own && fs.existsSync(own) ? own : path.join(path.dirname(BIN), "..", "skills", "tiny-handoff", "SKILL.md");
+		const systemPrompt = `${withoutFrontmatter(fs.readFileSync(skill, "utf8")).split("\n## Where it goes")[0].trim()}\n\nAnswer with the prompt itself, and nothing else.`;
+		const generate = async (signal?: AbortSignal) => {
+			const text = `## Conversation History\n\n${conversation}\n\n## User's Goal for New Thread\n\n${goal}`;
+			const answer = await ctx.modelRegistry.complete(ctx.model!, { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] }, { signal, cacheRetention: "none", sessionId: randomUUID() });
+			if (answer.stopReason === "aborted") return undefined;
+			if (answer.stopReason === "error") throw new Error(answer.errorMessage || "The model did not answer.");
+			const written = answer.content.map((c) => (c.type === "text" ? c.text : "")).join("\n").trim();
+			if (!written) throw new Error("The model wrote nothing.");
+			return written;
+		};
+		let draft: string | undefined;
+		try {
+			if (ctx.mode !== "tui") draft = await generate();
+			else {
+				const result = await ctx.ui.custom<{ text?: string; error?: Error }>((tui, theme, _keys, done) => {
+					const loader = new BorderedLoader(tui, theme, "Writing the handoff...");
+					loader.onAbort = () => done({});
+					generate(loader.signal).then((text) => done({ text }), (error) => done({ error }));
+					return loader;
+				});
+				if (result.error) throw result.error;
+				draft = result.text;
+			}
+		} catch (error) {
+			return stay(`The handoff could not be written: ${(error as Error).message}.`, "error");
+		}
+		const text = draft && (await ctx.ui.editor("Edit handoff prompt", draft));
+		if (!text?.trim()) return stay("Cancelled.");
+		const previous = ctx.sessionManager.getSessionFile();
+		const dir = path.join(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"), "handoffs");
+		fs.mkdirSync(dir, { recursive: true });
+		const now = new Date().toISOString();
+		const file = path.join(dir, `handoff-${now.replace(/[:.]/g, "-")}.md`);
+		fs.writeFileSync(file, `# Handoff\n\n- Created: ${now}\n- Previous session: ${previous ?? "(ephemeral)"}\n- Goal: ${goal}\n\n---\n\n${text}\n`);
+		ctx.ui.notify(`Handoff saved to ${file}`, "info");
+		await ctx.newSession({
+			parentSession: previous,
+			withSession: async (fresh) => {
+				await fresh.sendUserMessage(`${text}\n\n---\nPrevious session: ${previous ?? "(ephemeral)"}\nHandoff file: ${file}`);
+			},
+		});
 	}
 
 	/** Run a check while the model is idle. pi's own Esc does nothing then, so Tiny listens for it. */
@@ -1009,13 +1093,6 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("agent_settled", async (event, ctx) => {
-		if (writing) {
-			writing = false;
-			const file = tinyFile(ctx.cwd, "handoff.md");
-			if (event.aborted || !shared.pending || !fs.existsSync(file)) return ctx.ui.notify("No handoff was written, so the work stays in this session.", "warning");
-			shared.pending.carry = fs.readFileSync(file, "utf8");
-			return send("/tiny-next --handoff");
-		}
 		if (full) return refresh(ctx);
 		const goOn = flowOf(ctx) ? "/tiny" : undefined;
 		if (event.aborted) {
@@ -1110,7 +1187,7 @@ export default function (pi: ExtensionAPI) {
 				note("started", ctx);
 				return pi.sendUserMessage(`Next task, under the same rules: do only this one, then stop.\n\n${next.short ?? next.brief}`);
 			}
-			handOff(`Task ${id} is done. ${/Next: .*/.exec(result.message)?.[0] ?? ""} (in ${list}). Carry over only what that task needs.`, { skill: "implement", list, refreshes: 0 }, false, ctx);
+			handOff(`Task ${id} is done. ${/Next: .*/.exec(result.message)?.[0] ?? ""} (in ${list}). Carry over only what that task needs.`, { skill: "implement", list, refreshes: 0 }, ctx);
 		} catch (error) {
 			// The user may have changed session during the checks, which ends this one's context.
 			try {
@@ -1145,7 +1222,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("turn_end", (event, ctx) => {
 		// Retro is short, and needs what is in this context.
-		if (writing || full || work?.retro || !overTarget(ctx)) return;
+		if (full || work?.retro || !overTarget(ctx)) return;
 		const tokens = `${Math.round((ctx.getContextUsage()?.tokens ?? 0) / 1000)}k tokens`;
 		if (work && settings(ctx.cwd).action !== "compact") {
 			// Without tool results the model has finished, so there is nothing to interrupt.
@@ -1158,7 +1235,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (warned) return;
 		warned = true;
-		const advice = settings(ctx.cwd).action === "compact" ? "Run /compact to shrink it." : "Run /handoff to continue in a fresh session.";
+		const advice = settings(ctx.cwd).action === "compact" ? "Run /compact to shrink it." : `Run ${hasHandoff(ctx) ? "/handoff" : "/tiny-handoff"} to continue in a fresh session.`;
 		ctx.ui.notify(`Context is at ${tokens}. ${advice}`, "warning");
 	});
 }

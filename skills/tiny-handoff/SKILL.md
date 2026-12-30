@@ -1,36 +1,36 @@
 ---
 name: tiny-handoff
-description: Write a handoff file so a fresh session can continue this work with an empty context window. Use when context is filling up, instead of compaction.
+description: Hand this work to a fresh session with an empty context window, instead of compacting. Text after the command is the goal of the next session.
 disable-model-invocation: true
 ---
 
 # Handoff
 
-Your context is filling up. A fresh session will continue this work. It sees only your handoff and the original task, not this conversation.
+Stop working on the task. Write a focused prompt that starts a new session, from this conversation and the user's goal for that session. The prompt:
 
-Stop working on the task. Write `.tiny/handoff.md` with exactly these headings:
+1. Summarizes the relevant context: decisions made, approaches taken, what failed and why, key findings
+2. Lists the relevant files that were discussed or modified
+3. Clearly states the next task, based on the user's goal. Without a goal, that is to continue this work where it left off
+4. Is self-contained. The new session cannot see this conversation
+
+Be concise, but include all necessary context. Use exact paths, names, commands and error text. Point to code that is already in files instead of pasting it. Say what is unverified. Add no preamble such as "Here is the prompt".
+
+Use this format:
 
 ```markdown
-## Goal
-What we are doing, in one or two sentences
+## Context
+We've been working on X. Key decisions:
+- Decision 1
+- Decision 2
 
-## Done
-- What is finished, with file paths
+Files involved:
+- path/to/file1.ts
+- path/to/file2.ts
 
-## State
-What works now, what is broken, and the last command run with its result
-
-## Next
-1. The very next action, specific enough to do without searching
-
-## Learned
-- Facts that took effort to find. Approaches that failed, and why
+## Task
+Clear description of what to do next, based on the user's goal
 ```
 
-Rules:
-- Use exact paths, function names, commands and error text.
-- Do not paste code that is already in files. Point to it.
-- Say what is unverified. Do not guess.
-- Keep it under 500 words. Then stop.
+## Where it goes
 
-In interactive pi, the `/handoff` command from pi-handoff-md does this and starts the new session for you. In opencode, write the file, then start a new session and ask it to read `.tiny/handoff.md`.
+Write the prompt to `.tiny/handoff.md`, then stop. Tell the user to start a new session with: `Read .tiny/handoff.md and do its task.`

@@ -14,6 +14,7 @@ const bigWindow = (w) => {
 };
 /** Replies to a dialog by its title. Each rule is used once, except the last one that fits. */
 const user = (...rules) => (event) => {
+	if (event.title === "Edit handoff prompt") return event.prefill;
 	const i = rules.findIndex(([title]) => title.test(event.title));
 	assert.ok(i >= 0, `unexpected dialog: ${event.title}\n${event.options?.join("\n")}`);
 	const [title, want] = rules[i];
@@ -143,4 +144,29 @@ test("the extension sees Tiny's own window, and the request survives a handoff",
 	const text = fs.readFileSync(path.join(ROOT, "extensions", "tiny.ts"), "utf8");
 	assert.ok(!text.includes('from "../src/util.mjs"'), "it would end pi on Ctrl+C");
 	assert.ok(!/^import/m.test(fs.readFileSync(path.join(ROOT, "src", "args.mjs"), "utf8")));
+});
+
+test("pi: tiny-handoff opens a new session itself, with a prompt the user can edit", { skip: !hasPi, timeout: 60_000 }, async (t) => {
+	const w = await world(t);
+	bigWindow(w);
+	await w.tiny(...SETUP);
+	let cancel = true;
+	const pi = rpc(t, w, (e) => (cancel ? undefined : `${e.prefill}\nEDITED-BY-USER`));
+	const handoffs = path.join(w.env.PI_CODING_AGENT_DIR, "handoffs");
+	pi.send("SOME-EARLIER-WORK");
+	while (!w.stub.calls.length) await new Promise((r) => setTimeout(r, 50));
+	await new Promise((r) => setTimeout(r, 500));
+	pi.send("/skill:tiny-handoff now do it for teams");
+	await pi.until(/Cancelled\. The work stays in this session/);
+	assert.equal(fs.existsSync(handoffs), false);
+	cancel = false;
+	pi.send("/skill:tiny-handoff now do it for teams");
+	await pi.until(/Handoff saved to/);
+	const kickoff = () => w.stub.calls.find((c) => c.tools && c.prompt.includes("EDITED-BY-USER"));
+	for (let i = 0; !kickoff() && i < 200; i++) await new Promise((r) => setTimeout(r, 50));
+	assert.match(kickoff().prompt, /^## Context\nFORWARDED-FACT[\s\S]*## Task[\s\S]*EDITED-BY-USER[\s\S]*Previous session: .+\nHandoff file: /);
+	const asked = w.stub.calls.find((c) => c.prompt.startsWith("## Conversation History"));
+	assert.match(asked.prompt, /SOME-EARLIER-WORK[\s\S]*## User's Goal for New Thread\n\nnow do it for teams$/);
+	assert.match(fs.readFileSync(path.join(handoffs, fs.readdirSync(handoffs)[0]), "utf8"), /^# Handoff[\s\S]*- Goal: now do it for teams[\s\S]*EDITED-BY-USER/);
+	assert.equal(fs.existsSync(path.join(w.repo, ".tiny", "handoff.md")), false);
 });

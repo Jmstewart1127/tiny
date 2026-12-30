@@ -52,7 +52,7 @@ export async function world(t, { git = true, stub: options } = {}) {
 }
 
 /** pi in RPC mode, with everything it tells the user. `answer` gives the reply to a dialog, or undefined for Esc. */
-export function rpc(t, w, answer = (e) => e.options?.find((o) => /this project only/.test(o)) ?? e.options?.[0]) {
+export function rpc(t, w, answer = (e) => e.options?.find((o) => /this project only/.test(o)) ?? e.options?.[0] ?? e.prefill) {
 	const pi = spawn("pi", ["--mode", "rpc", "--no-extensions", "-e", ROOT, "--model", "stub/stub"], { cwd: w.repo, env: w.env });
 	w.children.push(pi);
 	const said = [];
