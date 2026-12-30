@@ -267,3 +267,50 @@ test("pi: tiny-implement does one task per session, and hands off when the conte
 	assert.deepEqual([...new Set(starts.map((c) => c.effort))], ["low"], "new sessions use the workhorse too");
 	assert.equal(git("log", "--oneline").toString().trim().split("\n").length, 1, "nothing is committed");
 });
+
+const hasOpenspec = (() => {
+	try {
+		return !!execFileSync("which", ["openspec"]);
+	} catch {
+		return false;
+	}
+})();
+
+test("pi: tiny-spec writes and checks an OpenSpec change when that is the setting", { skip: !(hasPi && hasOpenspec), timeout: 90_000 }, async (t) => {
+	const w = await world(t);
+	w.env.OPENSPEC_TELEMETRY = "0";
+	await w.tiny("setup", "--planner", "stub/stub@65536@high", "--workhorse", "stub/stub@65536", "--spec", "openspec");
+	const pi = rpc(t, w);
+	pi.send("/skill:tiny-spec");
+	await pi.until(/There is no plan here yet/);
+	assert.equal(w.stub.calls.length, 0);
+
+	fs.mkdirSync(path.join(w.repo, ".tiny"), { recursive: true });
+	fs.writeFileSync(path.join(w.repo, ".tiny", "plan.md"), "## Goal\nAdd slugify\n\n## Approach\nPLAN-DETAIL");
+	pi.send("/skill:tiny-spec");
+	await pi.until(/add-slugify is written and valid.*tiny-implement add-slugify/);
+	const change = path.join(w.repo, "openspec", "changes", "add-slugify");
+	assert.deepEqual(["proposal.md", "design.md", "tasks.md", "specs/slugs/spec.md"].filter((f) => !fs.existsSync(path.join(change, f))), []);
+	assert.equal(fs.existsSync(path.join(w.repo, ".tiny", "tasks")), false);
+	const said = pi.said.join("\n");
+	assert.deepEqual([...said.matchAll(/add-slugify: (\w+)\./g)].map((m) => m[1]).sort(), ["design", "proposal", "specs", "tasks"]);
+	assert.match(said, /not right yet\. Try 1 of 2/, "the stub's first specs are invalid");
+	assert.ok(w.stub.calls.some((c) => c.prompt.includes("PLAN-DETAIL")));
+	assert.deepEqual([...new Set(w.stub.calls.filter((c) => c.tools).map((c) => c.effort))], ["high"]);
+
+	assert.match(await w.tiny("spec"), /is written and valid/, "the same plan does not make a second change");
+	assert.deepEqual(fs.readdirSync(path.join(w.repo, "openspec", "changes")).sort(), ["add-slugify", "archive"]);
+	assert.match(await w.tiny("spec", "Add titles"), /Write the \*\*proposal\*\* artifact to `openspec\/changes\/add-titles\/proposal\.md`[\s\S]*tiny spec --check/);
+	await assert.rejects(w.tiny("spec", "--check"), /does not see the proposal/);
+
+	// A new session, for example after a handoff, fixes a bad file before it writes the next one.
+	const titles = path.join(w.repo, "openspec", "changes", "add-titles");
+	fs.writeFileSync(path.join(titles, "proposal.md"), OPENSPEC.proposal);
+	const first = /\*\*(\w+)\*\* artifact/.exec(await w.tiny("spec", "--check"))[1];
+	assert.equal(first, "specs");
+	fs.mkdirSync(path.join(titles, "specs", "slugs"), { recursive: true });
+	fs.writeFileSync(path.join(titles, "specs", "slugs", "spec.md"), "## ADDED Requirements\n\n### Requirement: Titles\nIt titles.");
+	await assert.rejects(w.tiny("spec", "add-titles"), /specs artifact is not right yet/);
+	await w.tiny("setup", "--spec", "tiny");
+	assert.match(await w.tiny("spec"), /Tiny's own format/);
+});

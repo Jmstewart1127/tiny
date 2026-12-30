@@ -42,6 +42,7 @@ export function startStub({ asks = false, weak = false } = {}) {
 			if (id === "specs" && once("bad delta")) return { run: file(to.replace("**/*.md", "slugs/spec.md"), "## ADDED Requirements\n\n### Requirement: Slugify\nIt lowercases.") };
 			return { run: file(to.replace("**/*.md", "slugs/spec.md"), OPENSPEC[id]) };
 		}
+		if (prompt.startsWith("Fix the OpenSpec change")) return toolResults ? null : { run: `for d in openspec/changes/*/specs/slugs; do cat > $d/spec.md <<'EOF'\n${OPENSPEC.specs}\nEOF\ndone` };
 		if (is("Add test commands to tasks")) {
 			if (toolResults) return null;
 			const to = /File to edit: `([^`]+)`/.exec(prompt)[1];

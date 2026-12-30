@@ -14,6 +14,7 @@ import { loop } from "../src/loop.mjs";
 import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
+import { checkSpec, initOpenspec, startSpec } from "../src/spec-step.mjs";
 import { finishTask, nextTask } from "../src/task.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
 
@@ -48,6 +49,9 @@ const HELP = `tiny: a development loop for local models
   tiny status [id]                list runs, or show one
   tiny stop [id]                  stop a background run
 
+  tiny spec ["goal"|change]       what to write next for the spec, by hand, in the format you chose
+      --check                     check it, and give the next part
+      --init                      create the openspec/ folder first
   tiny task [change]              show the next unfinished task, to do by hand in your checkout
       --done <id>                 run its test and the full suite, and tick it off if they pass
 
@@ -65,7 +69,7 @@ const { values: flags, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		council: { type: "boolean" }, debrief: { type: "boolean" }, detach: { type: "boolean" }, doc: { type: "boolean" },
-		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
+		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
 		planner: { type: "string", multiple: true }, workhorse: { type: "string", multiple: true }, oracle: { type: "string", multiple: true }, "oracle-window": { type: "string" },
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
@@ -173,6 +177,13 @@ const COMMANDS = {
 		process.kill(run.state.pid, "SIGTERM");
 		run.save({ status: "stopped", reason: "Stopped by the user." });
 		console.log(`Stopped ${run.id}. Continue with: tiny resume ${run.id}`);
+	},
+	spec() {
+		if (flags.init) initOpenspec();
+		const result = flags.check ? checkSpec() : startSpec(text);
+		if (flags.json) return console.log(JSON.stringify(result));
+		console.log(result.status === "artifact" ? `${result.brief}\n\nWhen it is written: tiny spec --check` : result.message);
+		if (["failed", "missing"].includes(result.status)) process.exitCode = 1;
 	},
 	async task() {
 		const result = flags.done === undefined ? nextTask(rest[0]) : await finishTask(flags.done, rest[0]);

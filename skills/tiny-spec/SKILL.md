@@ -1,6 +1,6 @@
 ---
 name: tiny-spec
-description: Turn a plan into a spec and small ordered task files a smaller model can implement one at a time. Writes .tiny/spec.md and .tiny/tasks/.
+description: Turn a plan into a spec and small ordered tasks a smaller model can implement one at a time. Writes an OpenSpec change or .tiny/ files, by the project's setting.
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,11 @@ disable-model-invocation: true
 
 Turn the plan into work for a smaller model. That model sees one task file and the spec, and nothing else. Do not write code.
 
-1. Read the plan. Open the files it names.
+If no plan is given below, run `tiny spec` first. If it prints instructions for an OpenSpec artifact, follow those and nothing else in this file. After each artifact run `tiny spec --check`, which checks it and prints the next one. Stop when it says the change is written.
+
+Otherwise:
+
+1. Read the plan, in `.tiny/plan.md` if it is not below. Open the files it names.
 2. Write `.tiny/spec.md` with exactly these headings:
 
 ```markdown

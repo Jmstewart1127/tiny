@@ -151,7 +151,7 @@ export function tickTask(dir, change, task) {
 	write(file, lines.join("\n"));
 }
 
-function newChangeName(dir, goal) {
+export function newChangeName(dir, goal) {
 	const slug = goal.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 40).replace(/-+$/, "") || "change";
 	const root = path.join(dir, "openspec", "changes");
 	const archived = fs.existsSync(path.join(root, "archive")) ? fs.readdirSync(path.join(root, "archive")) : [];
@@ -160,6 +160,51 @@ function newChangeName(dir, goal) {
 	for (let n = 2; taken(name); n++) name = `${slug}-${n}`;
 	return name;
 }
+
+const finished = (artifact) => ["done", "skipped"].includes(artifact?.status);
+
+export function artifactError(dir, change, id) {
+	const { artifacts, artifactPaths } = openspec(dir, "status", "--change", change);
+	const has = (name) => finished(artifacts.find((a) => a.id === name));
+	if (!has(id)) return `OpenSpec does not see the ${id} artifact at ${path.relative(dir, changeDir(dir, change))}/${artifactPaths?.[id]?.outputPath ?? id}.`;
+	// A change without specs never validates, so wait until they exist.
+	const invalid = has("specs") && validate(dir, change);
+	if (invalid) return invalid;
+	if (id === "tasks") return checklistError(read(tasksFile(dir, change)));
+}
+
+/** The artifact to write next, with its instructions and its check. Nothing when all of them exist. */
+export function nextArtifact(run, dir) {
+	const { change } = run.state;
+	const root = changeDir(dir, change);
+	const { artifacts } = openspec(dir, "status", "--change", change);
+	const next = artifacts.find((a) => a.status === "ready");
+	if (!next) {
+		const stuck = artifacts.filter((a) => !finished(a));
+		if (stuck.length) throw new Stop(`OpenSpec will not continue. Unfinished: ${stuck.map((a) => a.id).join(", ")}`);
+		return;
+	}
+	const info = openspec(dir, "instructions", next.id, "--change", change);
+	const suite = run.suite(dir);
+	return {
+		id: next.id,
+		brief: (role) => [
+			`Write the **${next.id}** artifact to \`${path.relative(dir, root)}/${info.outputPath}\`.`,
+			run.block(role, "Goal", run.state.goal, 0.05),
+			next.id === "proposal" || next.id === "design" ? run.block(role, "Plan", read(path.join(dir, ".tiny", "plan.md")), 0.12) : "",
+			info.context && run.block(role, "Project context", String(info.context), 0.05),
+			info.rules?.length ? run.block(role, "Project rules", info.rules.map((r) => `- ${r}`).join("\n"), 0.05) : "",
+			run.block(role, "OpenSpec instructions", info.instruction ?? "", 0.1),
+			run.block(role, "Template", info.template ?? "", 0.05),
+			...(info.dependencies ?? []).map((d) => run.block(role, `Already written: ${d.path}`, readPath(root, d.path), 0.1)),
+			next.id === "tasks" && suite ? `Full test suite: \`${suite}\`` : "",
+		].filter(Boolean).join("\n\n"),
+		gate: () => artifactError(dir, change, next.id),
+	};
+}
+
+/** What is wrong with a change whose artifacts all exist. */
+export const changeError = (dir, change) => validate(dir, change) ?? checklistError(read(tasksFile(dir, change)));
 
 const openspecFramework = {
 	async write(run, dir) {
@@ -195,42 +240,10 @@ const openspecFramework = {
 			openspec(dir, "new", "change", change);
 			run.save({ change });
 		}
-		const { change } = run.state;
-		const root = changeDir(dir, change);
-		const status = () => openspec(dir, "status", "--change", change).artifacts;
-		const finished = (a) => ["done", "skipped"].includes(a?.status);
 		for (;;) {
-			const artifacts = status();
-			const next = artifacts.find((a) => a.status === "ready");
-			if (!next) {
-				const stuck = artifacts.filter((a) => !finished(a));
-				if (stuck.length) throw new Stop(`OpenSpec will not continue. Unfinished: ${stuck.map((a) => a.id).join(", ")}`);
-				return;
-			}
-			const info = openspec(dir, "instructions", next.id, "--change", change);
-			const suite = run.suite(dir);
-			await run.phase({
-				skill: "spec/openspec", role: run.config.phases.spec, cwd: dir,
-				brief: (role) => [
-					`Write the **${next.id}** artifact to \`${path.relative(dir, root)}/${info.outputPath}\`.`,
-					run.block(role, "Goal", run.state.goal, 0.05),
-					next.id === "proposal" || next.id === "design" ? run.block(role, "Plan", read(path.join(dir, ".tiny", "plan.md")), 0.12) : "",
-					info.context && run.block(role, "Project context", String(info.context), 0.05),
-					info.rules?.length ? run.block(role, "Project rules", info.rules.map((r) => `- ${r}`).join("\n"), 0.05) : "",
-					run.block(role, "OpenSpec instructions", info.instruction ?? "", 0.1),
-					run.block(role, "Template", info.template ?? "", 0.05),
-					...(info.dependencies ?? []).map((d) => run.block(role, `Already written: ${d.path}`, readPath(root, d.path), 0.1)),
-					next.id === "tasks" && suite ? `Full test suite: \`${suite}\`` : "",
-				].filter(Boolean).join("\n\n"),
-				gate: () => {
-					const now = status();
-					if (!finished(now.find((a) => a.id === next.id))) return `OpenSpec does not see the ${next.id} artifact at ${path.relative(dir, root)}/${info.outputPath}.`;
-					// A change without specs never validates, so wait until they exist.
-					const invalid = finished(now.find((a) => a.id === "specs")) && validate(dir, change);
-					if (invalid) return invalid;
-					if (next.id === "tasks") return checklistError(read(tasksFile(dir, change)));
-				},
-			});
+			const next = nextArtifact(run, dir);
+			if (!next) return;
+			await run.phase({ skill: "spec/openspec", role: run.config.phases.spec, cwd: dir, brief: next.brief, gate: next.gate });
 		}
 	},
 
@@ -282,7 +295,7 @@ const openspecFramework = {
 	adopt(run, dir) {
 		const { change } = run.state;
 		if (!change || !fs.existsSync(changeDir(dir, change))) return;
-		const error = validate(dir, change) ?? checklistError(read(tasksFile(dir, change)));
+		const error = changeError(dir, change);
 		if (error) throw new Stop(`The edited change has problems:\n${error}`);
 		this.commitSpec(dir, change, `Spec: edit ${change}`);
 	},

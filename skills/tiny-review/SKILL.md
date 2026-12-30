@@ -8,7 +8,9 @@ disable-model-invocation: true
 
 Check the change against the spec. Do not fix anything.
 
-1. Go through the spec's Behavior and Edge cases one by one. Find the code and the test for each.
+If no spec is given below, read `openspec/changes/<name>/` (`specs/` and `design.md`), or `.tiny/spec.md`. If no diff is given, use `git diff HEAD` and the new files in `git status`.
+
+1. Go through the spec's Behavior and Edge cases, or its requirements and scenarios, one by one. Find the code and the test for each.
 2. Read the diff for bugs: wrong conditions, missing error handling, broken callers, weakened tests.
 3. For each suspected problem, write a command that proves it, and run it. Put any script it needs in `.tiny/repro/`.
 4. Write `.tiny/review.json`:

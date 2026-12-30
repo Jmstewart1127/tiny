@@ -6,6 +6,7 @@
  *   /tiny status [id]     any other tiny command also works
  *   /skill:tiny-plan      a step on its own, in this session. It switches the session to that step's model
  *   /skill:tiny-implement  the next unfinished task. Once its checks pass, the one after it starts in a new session
+ *   /skill:tiny-spec      with "openspec", one artifact at a time, each checked before the next
  *   /tiny-next [change]   start the next task in a new session
  * A Tiny step whose context reaches its target continues in a new session, through /handoff if pi-handoff-md
  * is installed. In other sessions it only says so, once.
@@ -22,7 +23,7 @@ const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bi
 const BIN_FOLDER = path.join(path.dirname(BIN), "path");
 /** Skills that do one phase's work in the open session. The others only call the tiny command. */
 const PHASE_OF: Record<string, string> = { plan: "plan", spec: "spec", implement: "implement", review: "review", debrief: "review", ship: "ship", retro: "retro" };
-const COMMANDS = ["status", "stop", "resume", "proposals", "approve", "archive", "doctor", "models", "setup", "task"];
+const COMMANDS = ["status", "stop", "resume", "proposals", "approve", "archive", "doctor", "models", "setup", "task", "spec"];
 
 /** True when the context has reached the target from the settings, or 60% of the window. */
 function overTarget(ctx: ExtensionContext) {
@@ -43,11 +44,21 @@ interface Task {
 	brief: string;
 }
 
+interface SpecStep {
+	status: "tiny" | "missing" | "artifact" | "failed" | "finished";
+	message: string;
+	change?: string;
+	id?: string;
+	brief?: string;
+}
+
 /** What a session is working on. Only an implement step has a task. */
 interface Work {
 	skill: string;
 	refreshes: number;
 	task?: Task;
+	/** The OpenSpec change being written, in a spec step. */
+	change?: string;
 }
 /** What the next session should start with. */
 interface Pending {
@@ -227,8 +238,60 @@ export default function (pi: ExtensionAPI) {
 				return { action: "transform", text: `/skill:tiny-implement ${next.brief}${carry}` };
 			}
 		}
+		if (skill === "spec") {
+			const next = await startSpec(words.join(" "), ctx);
+			if (!next) {
+				work = undefined;
+				return { action: "handled" };
+			}
+			if (next.status !== "tiny") {
+				work.change = next.change;
+				ctx.ui.notify(`Writing the OpenSpec change ${next.change}${next.id ? `: ${next.id}` : ""}.`, "info");
+				return { action: "transform", text: `${specPrompt(next)}${carry}` };
+			}
+		}
 		if (carry) return { action: "transform", text: `${event.text}${carry}` };
 	});
+
+	const specPrompt = (next: SpecStep) => (next.status === "artifact" ? next.brief! : `Fix the OpenSpec change, then stop. Do not write code.\n\n${next.message}`);
+
+	/** What the spec step should write, in the format from the settings. Nothing when there is nothing to do. */
+	async function startSpec(goal: string, ctx: ExtensionContext): Promise<SpecStep | undefined> {
+		const ask = async (...options: string[]) => JSON.parse(await tiny(ctx.cwd, ["spec", "--json", ...options, "--", goal])) as SpecStep;
+		try {
+			let next = await ask();
+			if (next.status === "missing" && ctx.hasUI) {
+				const options = ["Create it here (openspec init)", "Use Tiny's own format this time", "Stop here"];
+				const choice = await ctx.ui.select('Your specs are set to "openspec", but this project has no openspec/ folder.', options);
+				if (choice === options[1]) return { ...next, status: "tiny" };
+				if (choice !== options[0]) return undefined;
+				next = await ask("--init");
+			}
+			if (["artifact", "failed", "tiny"].includes(next.status)) return next;
+			ctx.ui.notify(next.message, next.status === "finished" ? "info" : "warning");
+		} catch (error) {
+			ctx.ui.notify((error as Error).message, "error");
+		}
+		return undefined;
+	}
+
+	/** Check what the model wrote. Then ask for the next artifact, or for a fix. */
+	async function checkSpec(change: string, ctx: ExtensionContext) {
+		const next: SpecStep = JSON.parse(await tiny(ctx.cwd, ["spec", "--check", "--json"]));
+		if (!ctx.isIdle()) return;
+		if (next.status === "finished") {
+			work = undefined;
+			return ctx.ui.notify(`${next.message} Next: /skill:tiny-implement ${change}`, "info");
+		}
+		if (next.status === "failed") {
+			if (tries >= MAX_TRIES) return ctx.ui.notify(`Tiny stopped here. Tell the model what to do, or fix it yourself and run /skill:tiny-spec ${change}.\n${next.message}`, "warning");
+			tries++;
+			ctx.ui.notify(`The spec is not right yet. Try ${tries} of ${MAX_TRIES} to fix it.`, "info");
+		} else tries = 0;
+		if (overTarget(ctx)) return refresh(ctx, next.status === "failed" ? next.message : "");
+		if (next.id) ctx.ui.notify(`Writing the OpenSpec change ${change}: ${next.id}.`, "info");
+		pi.sendUserMessage(specPrompt(next));
+	}
 
 	/** Continue in a session with an empty context. `goal` is what the next session is for. */
 	function handOff(goal: string, next: Omit<Pending, "previous">, needsNotes: boolean, ctx: ExtensionContext) {
@@ -247,9 +310,9 @@ export default function (pi: ExtensionAPI) {
 		full = false;
 		if (!work) return;
 		if (work.refreshes >= MAX_REFRESHES) return ctx.ui.notify(`This step has filled its context ${MAX_REFRESHES + 1} times, so Tiny stopped here. It is probably too big for one step.`, "warning");
-		const { skill, task, refreshes } = work;
-		const what = task ? `Finish task ${task.id} of ${task.list}: ${task.title}.` : `Continue the tiny-${skill} step where it left off.`;
-		handOff(`${what}${problem && ` Its check fails: ${problem.slice(0, 500)}`}`.replace(/\s+/g, " "), { skill, list: task?.list, refreshes: refreshes + 1 }, true, ctx);
+		const { skill, task, change, refreshes } = work;
+		const what = task ? `Finish task ${task.id} of ${task.list}: ${task.title}.` : change ? `Continue writing the OpenSpec change ${change}.` : `Continue the tiny-${skill} step where it left off.`;
+		handOff(`${what}${problem && ` Its check fails: ${problem.slice(0, 500)}`}`.replace(/\s+/g, " "), { skill, list: task?.list ?? change, refreshes: refreshes + 1 }, true, ctx);
 	}
 
 	pi.on("agent_settled", async (event, ctx) => {
@@ -261,6 +324,18 @@ export default function (pi: ExtensionAPI) {
 			return pi.sendUserMessage("/tiny-next --handoff", { expandPromptTemplates: true });
 		}
 		if (full) return refresh(ctx);
+		if (work?.change) {
+			const { change } = work;
+			if (event.aborted) return ctx.ui.notify(`Paused. Say what to change, or run /skill:tiny-spec ${change} to go on.`, "info");
+			try {
+				return await checkSpec(change, ctx);
+			} catch (error) {
+				try {
+					ctx.ui.notify(`Could not check the spec. ${(error as Error).message}`, "error");
+				} catch {}
+				return;
+			}
+		}
 		if (!work?.task) return;
 		const { id, list } = work.task;
 		if (event.aborted) return ctx.ui.notify(`Paused on task ${id}. Say what to change, or run /skill:tiny-implement to start it again.`, "info");
