@@ -4,8 +4,8 @@ import { NOTES_LIMIT, skillText } from "./run.mjs";
 import { read, readJson, ROOT, Stop, tail, write } from "./util.mjs";
 
 const SKILLS = fs.readdirSync(path.join(ROOT, "skills"), { recursive: true })
-	.filter((f) => f.endsWith(".md"))
-	.map((f) => (path.basename(f) === "SKILL.md" ? path.dirname(f) : f.slice(0, -3)));
+	.filter((f) => f.startsWith("tiny-") && f.endsWith(".md"))
+	.map((f) => (path.basename(f) === "SKILL.md" ? path.dirname(f) : f.slice(0, -3)).slice("tiny-".length));
 
 export function digest(events) {
 	return events.map(({ id, phase, type, at, ...rest }) => {

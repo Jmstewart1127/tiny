@@ -1,5 +1,5 @@
 ---
-name: retro
+name: tiny-retro
 description: Retro. Learn from a finished run and propose small edits to project notes or skills. Writes .tiny/retro.json, and never applies anything itself.
 disable-model-invocation: true
 ---

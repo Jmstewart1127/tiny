@@ -1,5 +1,5 @@
 ---
-name: plan
+name: tiny-plan
 description: Turn a goal into a short architecture plan grounded in the real code. Writes .tiny/plan.md. First step of the Tiny loop.
 disable-model-invocation: true
 ---

@@ -18,7 +18,7 @@ Needs Node 22+, git, and pi or opencode. To open pull requests it also needs `gh
 pi install git:github.com/Jmstewart1127/tiny
 ```
 
-Then run `/tiny setup` in pi.
+Then run `/tiny setup` in pi. It opens a wizard: it finds your model servers, asks for a planner, a workhorse and how to ship, then shows every setting on one screen to change or save.
 
 **Any terminal, and opencode:**
 
@@ -28,7 +28,7 @@ npm link                       # puts `tiny` on your PATH
 tiny install-opencode          # adds /tiny and the skills to opencode
 ```
 
-**Only the skills**, for another agent: `npx skills add Jmstewart1127/tiny`. This leaves out the runner, so `plan`, `review` and the other single steps work, but anything that calls the `tiny` command does not.
+**Only the skills**, for another agent: `npx skills add Jmstewart1127/tiny`. This leaves out the runner, so `tiny-plan`, `tiny-review` and the other single steps work, but anything that calls the `tiny` command does not.
 
 ### Choose models
 
@@ -39,7 +39,7 @@ tiny doctor                    # asks each model for a reply
 
 Models are named `provider/model`, as in your pi or opencode config.
 
-Or let a model walk you through it: `/tiny setup` in pi, or the `setup-tiny` skill in opencode. `tiny models` shows which local servers are up and the window they run with, when they report it. `tiny setup` alone shows the current settings.
+In pi, the `/tiny setup` wizard does the same without typing names. In opencode, the `tiny-setup` skill has a model ask you. `tiny models` shows which local servers are up and the window they run with, when they report it. `tiny setup` alone shows the current settings.
 
 Set each window to the context size your **server** was started with, not the model's maximum. Handoffs depend on it.
 
@@ -60,7 +60,7 @@ tiny run --chain "..."                 # one draft PR per task group, each based
 tiny resume <id> --answer "..."        # answer a question the run stopped on
 ```
 
-In pi, `/tiny <goal>` starts a background run. Each skill also works alone, for example `/skill:plan`.
+In pi, `/tiny <goal>` starts a background run. Each skill also works alone, for example `/skill:tiny-plan`. The names carry the prefix because pi and opencode have no `plugin:skill` namespaces.
 
 ## Spec framework
 
@@ -69,7 +69,7 @@ In pi, `/tiny <goal>` starts a background run. Each skill also works alone, for 
 | | `tiny` (default) | `openspec` |
 |---|---|---|
 | Files | `.tiny/`, never committed | `openspec/changes/<name>/`, committed with the code |
-| Format and rules | Tiny's `spec` skill | `openspec instructions`, including your project's `config.yaml` |
+| Format and rules | The `tiny-spec` skill | `openspec instructions`, including your project's `config.yaml` |
 | Check | Headings, files and a test per task | `openspec validate --strict`, and a test per task |
 | Progress | Run state | Checkboxes in `tasks.md`, ticked by Tiny once the tests pass |
 | After merging | Nothing | `tiny archive <change>` |
@@ -84,7 +84,7 @@ tiny archive add-csv-export                # after the pull request is merged
 
 Each open task needs a command that proves it, written as ``Test: `npm test -- csv` `` at its end. For a change without them, the planner adds them and may change nothing else.
 
-`tiny archive` refuses unmerged pull requests and open tasks, merges with the openspec CLI, and lists any scenario that is no longer in the main specs. It leaves the result uncommitted. The `archive` skill has a model check that list. A new framework is one more object in `src/spec.mjs`.
+`tiny archive` refuses unmerged pull requests and open tasks, merges with the openspec CLI, and lists any scenario that is no longer in the main specs. It leaves the result uncommitted. The `tiny-archive` skill has a model check that list. A new framework is one more object in `src/spec.mjs`.
 
 In a chain, a question that blocks a task goes to a council, and the answer is recorded in the PR. Otherwise the run stops and waits for `--answer`. If you merge a PR while the chain is still running, later PRs may need their base changed by hand.
 

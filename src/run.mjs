@@ -15,10 +15,10 @@ export function repoRoot(cwd = process.cwd()) {
 	return tryGit(cwd, "rev-parse", "--show-toplevel") ?? path.dirname(common);
 }
 
-/** Skill text without frontmatter. An approved project copy replaces the packaged one. */
+/** Skill text without frontmatter. "plan" is skills/tiny-plan, prefixed because pi has no namespaces. An approved project copy replaces the packaged one. */
 export function skillText(repo, name) {
 	const override = path.join(repo, ".tiny", "skills", `${name}.md`);
-	const packaged = path.join(ROOT, "skills", name.includes("/") ? `${name}.md` : `${name}/SKILL.md`);
+	const packaged = path.join(ROOT, "skills", name.includes("/") ? `tiny-${name}.md` : `tiny-${name}/SKILL.md`);
 	const text = read(override) || read(packaged);
 	if (!text) throw new Stop(`Unknown skill: ${name}`);
 	return text.replace(/^---\n[\s\S]*?\n---\n+/, "");

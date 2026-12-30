@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { read } from "./util.mjs";
+import { read, Stop } from "./util.mjs";
 
 /** Providers the user added by hand, which is where local servers are. Never returns API keys. */
 function customProviders(harness) {
@@ -12,13 +12,14 @@ function customProviders(harness) {
 	try {
 		data = JSON.parse(read(file) || "{}");
 	} catch {
-		console.log(`Could not read ${file}`);
-		return [];
+		throw new Stop(`${file} is not valid JSON.`);
 	}
 	return Object.entries((harness === "pi" ? data.providers : data.provider) ?? {}).map(([id, p]) => ({
 		id,
 		url: p.baseUrl ?? p.options?.baseURL,
-		models: Array.isArray(p.models) ? p.models.map((m) => m.id) : Object.keys(p.models ?? {}),
+		models: Array.isArray(p.models)
+			? p.models.map((m) => ({ id: m.id, max: m.contextWindow, reasoning: !!m.reasoning }))
+			: Object.entries(p.models ?? {}).map(([id, m]) => ({ id, max: m?.limit?.context, reasoning: !!m?.reasoning })),
 	})).filter((p) => p.url && p.models.length);
 }
 
@@ -45,32 +46,68 @@ export async function probe(url) {
 	return { state: "up", served: data.data.map((m) => m.id), windows, running };
 }
 
-export async function listModels(harness, search) {
-	if (search) {
-		const args = harness === "pi" ? ["--list-models", search] : ["models"];
-		const { stdout, error } = spawnSync(harness, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 });
-		if (error) return console.log(`Could not ask ${harness}: ${error.message}`);
-		const lines = stdout.trim().split("\n").filter((l) => harness === "pi" || l.toLowerCase().includes(search.toLowerCase()));
-		const rows = harness === "pi" ? lines.slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 2).map(([p, m, ctx]) => `${p}/${m}  (up to ${ctx} context)`) : lines;
-		console.log(rows.slice(0, 30).join("\n") || `No ${harness} model matches "${search}".`);
-		if (rows.length > 30) console.log(`...and ${rows.length - 30} more. Use a longer search.`);
-		return;
-	}
+/** Models of the servers the user set up: { model, state, unlisted, window?, max?, reasoning }. */
+export async function localModels(harness) {
 	const providers = customProviders(harness);
 	const probes = await Promise.all(providers.map((p) => probe(p.url)));
-	providers.forEach((p, i) => {
+	return providers.flatMap((p, i) => p.models.map(({ id, max, reasoning }) => {
 		const { state, served, windows = {}, running } = probes[i];
-		console.log(`${p.id} (${URL.canParse(p.url) ? new URL(p.url).host : "unknown address"}): ${state}`);
-		for (const model of p.models) {
-			const window = windows[model] ?? running;
-			const notes = [
-				window && `running with a ${window} token window`,
-				state === "up" && !window && "window not reported",
-				served && !served.includes(model) && "not in the server's own list",
-			].filter(Boolean);
-			console.log(`  ${p.id}/${model}${notes.length ? `  (${notes.join(", ")})` : ""}`);
-		}
-	});
-	if (!providers.length) console.log(`No custom providers are set up in ${harness}.`);
+		const unlisted = !!served && !served.includes(id);
+		const reported = windows[id] ?? (unlisted ? undefined : running);
+		return {
+			model: `${p.id}/${id}`, provider: p.id, host: URL.canParse(p.url) ? new URL(p.url).host : "unknown address",
+			state, unlisted, max, reasoning, reported,
+			// The harness goes by its own limit, even when the server would take more.
+			window: reported && Math.min(reported, max ?? Infinity),
+		};
+	}));
+}
+
+/** "262.1K" as tokens. The harness rounds it, so step down one digit to stay within the real size. */
+function tokens(text) {
+	const [, number, unit] = /^([\d.]+)([KM]?)$/.exec(text) ?? [];
+	if (!number) return undefined;
+	const exact = Number(number) - (/\.[1-9]/.test(number) ? 0.1 : 0);
+	return Math.round(exact * { "": 1, K: 1e3, M: 1e6 }[unit]);
+}
+
+/** Every model the harness knows whose name matches, hosted ones too. */
+export function searchModels(harness, search) {
+	// Tiny runs pi without extensions, so a model that an extension adds would not work.
+	const args = harness === "pi" ? ["--no-extensions", "--list-models", search] : ["models"];
+	const { stdout, error } = spawnSync(harness, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 });
+	if (error) throw new Stop(`Could not ask ${harness}: ${error.message}`);
+	const lines = stdout.trim().split("\n");
+	if (harness !== "pi") return lines.filter((l) => l.toLowerCase().includes(search.toLowerCase())).map((model) => ({ model }));
+	const local = new Set(customProviders(harness).map((p) => p.id));
+	return lines.slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 4).map(([provider, id, context, , thinking]) => ({
+		model: `${provider}/${id}`,
+		max: tokens(context),
+		// A hosted model runs with its full window. A local server may have been started with less.
+		...(!local.has(provider) && { window: tokens(context) }),
+		reasoning: thinking === "yes",
+	}));
+}
+
+export async function listModels(harness, search) {
+	if (search) {
+		const found = searchModels(harness, search);
+		console.log(found.slice(0, 30).map((m) => `${m.model}${m.max ? `  (up to ${m.max} tokens of context)` : ""}`).join("\n") || `No ${harness} model matches "${search}".`);
+		if (found.length > 30) console.log(`...and ${found.length - 30} more. Use a longer search.`);
+		return;
+	}
+	const found = await localModels(harness);
+	let provider;
+	for (const m of found) {
+		if (m.provider !== provider) console.log(`${m.provider} (${m.host}): ${m.state}`);
+		provider = m.provider;
+		const notes = [
+			m.window && `running with a ${m.reported} token window${m.window < m.reported ? `, but ${harness}'s config limits it to ${m.window}` : ""}`,
+			m.state === "up" && !m.window && "window not reported",
+			m.unlisted && "not in the server's own list",
+		].filter(Boolean);
+		console.log(`  ${m.model}${notes.length ? `  (${notes.join(", ")})` : ""}`);
+	}
+	if (!found.length) console.log(`No custom providers are set up in ${harness}.`);
 	console.log(`\nFor hosted models, search by name: tiny models <text>`);
 }

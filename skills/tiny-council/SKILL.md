@@ -1,5 +1,5 @@
 ---
-name: council
+name: tiny-council
 description: Several models attempt the same task, a judge picks the best and grafts in the strongest parts of the others. Use for "council this", or when a single attempt could lock in the wrong design.
 disable-model-invocation: true
 ---

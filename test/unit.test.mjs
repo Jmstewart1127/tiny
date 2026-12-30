@@ -42,6 +42,8 @@ test("retro: evidence must exist, targets stay inside Tiny, and find must match 
 	const check = (...proposals) => checkRetro(repo, JSON.stringify({ proposals }), events);
 	assert.equal(check(p), undefined);
 	assert.match(check({ ...p, evidence: ["E9"] }), /evidence/);
+	assert.match(check({ ...p, target: "skill:tiny" }), /not a valid target/);
+	assert.match(check({ ...p, target: "skill:spec/tests", find: "no such text" }), /exactly once/);
 	assert.match(check({ ...p, target: "skill:../../x" }), /not a valid target/);
 	assert.match(check({ ...p, target: "skill:plan", find: "no such text" }), /exactly once/);
 	assert.match(applyProposal(repo, { ...p, target: "skill:plan", find: "Decide how to build the goal.", text: "$& Decide." }).text, /\$& Decide\./);

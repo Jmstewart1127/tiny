@@ -1,5 +1,5 @@
 ---
-name: ship
+name: tiny-ship
 description: Write the pull request title and description for a finished change. Writes .tiny/pr.md. The Tiny runner does the push.
 disable-model-invocation: true
 ---

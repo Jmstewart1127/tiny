@@ -1,5 +1,5 @@
 ---
-name: spec
+name: tiny-spec
 description: Turn a plan into a spec and small ordered task files a smaller model can implement one at a time. Writes .tiny/spec.md and .tiny/tasks/.
 disable-model-invocation: true
 ---

@@ -1,5 +1,5 @@
 ---
-name: handoff
+name: tiny-handoff
 description: Write a handoff file so a fresh session can continue this work with an empty context window. Use when context is filling up, instead of compaction.
 disable-model-invocation: true
 ---

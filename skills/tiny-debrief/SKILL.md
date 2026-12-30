@@ -1,5 +1,5 @@
 ---
-name: debrief
+name: tiny-debrief
 description: Adversarial review. Try to break a change and report only failures proven by a run. Use for "debrief", "stress test this", "tear this apart".
 disable-model-invocation: true
 ---

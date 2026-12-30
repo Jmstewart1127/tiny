@@ -1,5 +1,5 @@
 ---
-name: implement
+name: tiny-implement
 description: Implement one task file, prove it with its test command, and stop. Used once per task in the Tiny loop.
 disable-model-invocation: true
 ---

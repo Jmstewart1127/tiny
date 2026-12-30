@@ -1,5 +1,5 @@
 ---
-name: review
+name: tiny-review
 description: Review a change against its spec and report only problems a command can prove. Writes .tiny/review.json.
 disable-model-invocation: true
 ---

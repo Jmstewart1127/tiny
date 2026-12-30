@@ -1,5 +1,5 @@
 ---
-name: archive
+name: tiny-archive
 description: Archive a finished OpenSpec change after its pull request is merged, merging its requirements into the main specs. Use for "archive this change" or "openspec archive".
 disable-model-invocation: true
 ---

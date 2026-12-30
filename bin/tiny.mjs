@@ -11,7 +11,7 @@ import { gitCli, signedIn } from "../src/forge.mjs";
 import { debrief } from "../src/findings.mjs";
 import { runSession } from "../src/harness.mjs";
 import { loop } from "../src/loop.mjs";
-import { listModels } from "../src/models.mjs";
+import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
@@ -31,7 +31,7 @@ const HELP = `tiny: a development loop for local models
              Repeat a model option to add fallbacks, in order. Add @ for one model's window and effort:
                --planner a/big@65536@high --planner b/small@32768
              --oracle none removes it. --target default goes back to 60%.
-             With no options, shows the current settings.
+             With no options, shows the current settings. In pi, /tiny setup is a wizard for all of this.
   tiny models [search]            list local models, whether they are up, and their real window
   tiny doctor                     check the setup, and ask each model for a reply
 
@@ -61,7 +61,7 @@ const { values: flags, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		council: { type: "boolean" }, debrief: { type: "boolean" }, detach: { type: "boolean" }, doc: { type: "boolean" },
-		project: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
+		project: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
 		planner: { type: "string", multiple: true }, workhorse: { type: "string", multiple: true }, oracle: { type: "string", multiple: true }, "oracle-window": { type: "string" },
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
@@ -179,9 +179,10 @@ const COMMANDS = {
 		if (rest.length !== 1) throw new Stop("Usage: tiny archive <change>");
 		archive(repoRoot(), rest[0], { force: !!flags.force });
 	},
-	models() {
+	async models() {
 		const harness = flags.harness ?? loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel")).harness;
 		if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
+		if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));
 		return listModels(harness, text);
 	},
 	setup() {
@@ -193,6 +194,12 @@ const COMMANDS = {
 			if (!Object.keys(c.roles).length) console.log("No models are set yet.");
 			console.log(`spec: ${c.spec}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}`);
 		};
+		if (flags.json) {
+			const c = loadConfig(flags.project ? repoRoot() : undefined);
+			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, ship: c.ship, gitCli: c.gitCli };
+			for (const role of ["planner", "workhorse", "oracle"]) values[role] = values[role]?.map(({ model, window, effort }) => ({ model, window, effort }));
+			return console.log(JSON.stringify({ file, exists: fs.existsSync(file), values }));
+		}
 		const { project, ...given } = flags;
 		if (!Object.keys(given).length) {
 			console.log(fs.existsSync(file) ? `Settings in ${file}` : `Nothing is saved in ${file} yet. Defaults:`);

@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 A script runs the loop, not you. It gives every step a fresh context and the right model, and checks each result before moving on.
 
-If `tiny` says no model is set, use the `setup-tiny` skill first.
+If `tiny` says no model is set, use the `tiny-setup` skill first.
 
 1. Start it from the project root:
    `tiny run --detach "the goal, in the user's words"`
@@ -18,8 +18,8 @@ If `tiny` says no model is set, use the `setup-tiny` skill first.
 4. If it stopped, read the reason in `tiny status`. Fix the cause or ask the user, then: `tiny resume <id>`. If it stopped on a question, ask the user, then: `tiny resume <id> --answer "their answer"`
 5. When it finishes, show the proposals from `tiny proposals <id>` and ask which to accept. Only after the user answers: `tiny approve <id> 1 3`
 
-6. After the user has merged an OpenSpec change, use the `archive` skill.
+6. After the user has merged an OpenSpec change, use the `tiny-archive` skill.
 
 Never approve proposals on your own. Never merge the pull request.
 
-To work through it by hand instead, use one skill at a time, starting a new session between each: plan, spec, implement (once per task), review, ship, retro. They pass work through files in `.tiny/`.
+To work through it by hand instead, use one skill at a time, starting a new session between each: `tiny-plan`, `tiny-spec`, `tiny-implement` (once per task), `tiny-review`, `tiny-ship`, `tiny-retro`. They pass work through files in `.tiny/`.
