@@ -14,6 +14,7 @@ import { loop } from "../src/loop.mjs";
 import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
+import { finishTask, nextTask } from "../src/task.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
 
 const HELP = `tiny: a development loop for local models
@@ -47,6 +48,9 @@ const HELP = `tiny: a development loop for local models
   tiny status [id]                list runs, or show one
   tiny stop [id]                  stop a background run
 
+  tiny task [change]              show the next unfinished task, to do by hand in your checkout
+      --done <id>                 run its test and the full suite, and tick it off if they pass
+
   tiny proposals [id]             show what retro suggests
   tiny approve <id> <numbers>     apply suggestions
 
@@ -61,7 +65,7 @@ const { values: flags, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		council: { type: "boolean" }, debrief: { type: "boolean" }, detach: { type: "boolean" }, doc: { type: "boolean" },
-		project: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
+		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
 		planner: { type: "string", multiple: true }, workhorse: { type: "string", multiple: true }, oracle: { type: "string", multiple: true }, "oracle-window": { type: "string" },
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
@@ -170,6 +174,12 @@ const COMMANDS = {
 		run.save({ status: "stopped", reason: "Stopped by the user." });
 		console.log(`Stopped ${run.id}. Continue with: tiny resume ${run.id}`);
 	},
+	async task() {
+		const result = flags.done === undefined ? nextTask(rest[0]) : await finishTask(flags.done, rest[0]);
+		if (flags.json) return console.log(JSON.stringify(result));
+		console.log(result.status === "task" ? `${result.brief}\n\nWhen it is finished: tiny task${rest[0] ? ` ${rest[0]}` : ""} --done "${result.id}"` : result.message);
+		if (["failed", "blocked", "choose"].includes(result.status)) process.exitCode = 1;
+	},
 	proposals: () => showProposals(Run.open(repoRoot(), rest[0])),
 	approve() {
 		if (rest.length < 2) throw new Stop("Usage: tiny approve <id> <numbers>");
@@ -180,6 +190,16 @@ const COMMANDS = {
 		archive(repoRoot(), rest[0], { force: !!flags.force });
 	},
 	async models() {
+		if (flags.phase) {
+			// For the pi extension: this phase's models in order, without those whose server is down.
+			const config = loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel"));
+			const role = config.phases[flags.phase];
+			if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
+			const list = models(config, role).filter((m) => m.harness === "pi");
+			const down = (await localModels("pi", list.map((m) => m.model.split("/")[0]))).filter((m) => m.state === "down").map((m) => m.model);
+			const pick = (up) => list.filter((m) => up !== down.includes(m.model)).map(({ model, effort }) => ({ model, effort }));
+			return console.log(JSON.stringify({ role, models: pick(true), down: pick(false) }));
+		}
 		const harness = flags.harness ?? loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel")).harness;
 		if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
 		if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));

@@ -144,6 +144,13 @@ export function checklistError(text) {
 
 const tasksFile = (dir, change) => path.join(changeDir(dir, change), "tasks.md");
 
+export function tickTask(dir, change, task) {
+	const file = tasksFile(dir, change);
+	const lines = read(file).split("\n");
+	lines[task.line] = lines[task.line].replace(/\[[^\]]*\]/, "[x]");
+	write(file, lines.join("\n"));
+}
+
 function newChangeName(dir, goal) {
 	const slug = goal.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 40).replace(/-+$/, "") || "change";
 	const root = path.join(dir, "openspec", "changes");
@@ -269,10 +276,7 @@ const openspecFramework = {
 		// The implementer must not change the spec it is held to.
 		git(dir, "checkout", "-q", "HEAD", "--", changeDir(dir, change));
 		if (!task) return;
-		const file = tasksFile(dir, change);
-		const lines = read(file).split("\n");
-		lines[task.line] = lines[task.line].replace(/\[[^\]]*\]/, "[x]");
-		write(file, lines.join("\n"));
+		tickTask(dir, change, task);
 	},
 
 	adopt(run, dir) {

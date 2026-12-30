@@ -18,7 +18,9 @@ export function startStub({ asks = false, weak = false } = {}) {
 	const once = (key) => !seen[key] && (seen[key] = true);
 
 	/** Returns the bash command to run, optionally with a reported token count. Nothing means "finish". */
-	function decide(prompt, toolResults, model) {
+	function decide(raw, toolResults, model) {
+		// pi wraps a skill that the user runs by name.
+		const prompt = raw.replace(/^<skill [^>]*>\nReferences [^\n]*\n+/, "");
 		const is = (heading) => prompt.trimStart().startsWith(`# ${heading}\n`);
 		if (prompt.startsWith("WHERE-IS-TINY")) return toolResults ? null : { run: "command -v tiny > where.txt; tiny --help > help.txt" };
 		if (is("Handoff")) return toolResults ? null : { run: file(".tiny/handoff.md", "## Goal\nslugify\n## Done\n- nothing\n## State\nFORWARDED-FACT\n## Next\n1. Write slugify\n## Learned\n- none") };

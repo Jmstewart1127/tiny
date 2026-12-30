@@ -46,9 +46,9 @@ export async function probe(url) {
 	return { state: "up", served: data.data.map((m) => m.id), windows, running };
 }
 
-/** Models of the servers the user set up: { model, state, unlisted, window?, max?, reasoning }. */
-export async function localModels(harness) {
-	const providers = customProviders(harness);
+/** Models of the servers the user set up, or of only some providers: { model, state, unlisted, window?, max?, reasoning }. */
+export async function localModels(harness, only) {
+	const providers = customProviders(harness).filter((p) => !only || only.includes(p.id));
 	const probes = await Promise.all(providers.map((p) => probe(p.url)));
 	return providers.flatMap((p, i) => p.models.map(({ id, max, reasoning }) => {
 		const { state, served, windows = {}, running } = probes[i];

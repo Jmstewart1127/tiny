@@ -60,7 +60,13 @@ tiny run --chain "..."                 # one draft PR per task group, each based
 tiny resume <id> --answer "..."        # answer a question the run stopped on
 ```
 
-In pi, `/tiny <goal>` starts a background run. Each skill also works alone, for example `/skill:tiny-plan`. The names carry the prefix because pi and opencode have no `plugin:skill` namespaces.
+In pi, `/tiny <goal>` starts a background run, where each step uses the model of its role. It needs a git repository.
+
+Each skill also works alone in your open session, for example `/skill:tiny-plan`. In pi this switches the session to that step's model and effort, or its first fallback whose server is up. If none is up, it asks before it uses another model. The session stays on that model until you change it with `/model` or run another step. In opencode, a skill uses the model you have selected.
+
+`/skill:tiny-implement` works through a spec one task at a time. It takes the next unfinished task from `.tiny/tasks/` or an OpenSpec change (add the change's name if there are several). When the model stops, Tiny runs the task's test and the full suite. A failure goes back to the model twice. After a pass, Tiny ticks the task off and starts the next one in a new session with an empty context, until the change is done. Press Esc to pause. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, its `/handoff` opens each new session, so you see the handoff and can edit it first. It works in your checkout and commits nothing. For a single task of your own, describe it: `/skill:tiny-implement add a --json flag`. In opencode, start each new session yourself.
+
+The names carry the prefix because pi and opencode have no `plugin:skill` namespaces.
 
 ## Spec framework
 
@@ -154,7 +160,7 @@ From the command line, repeat a model option for fallbacks, with `@` for its win
 
 The target is checked after each turn, so one large tool result can go past it. Prompts are sized to the target too. Tiny turns off the harness's automatic compaction in its own sessions, so it cannot act before the target. pi keeps the last 20,000 tokens when it compacts: for a target below about 40,000, lower `compaction.keepRecentTokens` in pi's settings, or use `handoff`.
 
-In interactive pi, the extension tells you at the target to run `/handoff` from [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md), or `/compact`.
+The same target applies when you run a step skill in pi. At the target, Tiny stops the model between turns and hands off: a new session continues the same step with the same model, up to 4 times. It uses `/handoff` from [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) if that is installed, or the `tiny-handoff` skill. In sessions that run no Tiny skill, or with `compact`, it only tells you which command to run.
 
 ## Settings
 
