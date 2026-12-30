@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { checkGitCli } from "./forge.mjs";
+import { MIN_TARGET, targetError, targetTokens } from "./target.mjs";
 import { readJson, Stop } from "./util.mjs";
 
 export const USER_CONFIG = process.env.TINY_CONFIG ?? path.join(os.homedir(), ".config", "tiny", "config.json");
@@ -26,7 +27,8 @@ export const DEFAULTS = {
 	judge: "planner",
 	// "tiny": temporary files in .tiny/. "openspec": a change in openspec/changes/, committed with the code.
 	spec: "tiny",
-	// target: tokens a session may reach before its context is refreshed. null means 60% of the window.
+	// target: how full a session may get before its context is refreshed: "70%" of the window, or a number of tokens.
+	// null means 85%.
 	// action: "handoff" continues in a fresh session, "compact" uses the harness's own compaction.
 	context: { target: null, action: "handoff", maxRefreshes: 4 },
 	retries: 2,
@@ -38,6 +40,8 @@ export const DEFAULTS = {
 	ship: "draft-pr",
 	// Opens pull requests: "auto" (by the origin remote), "gh", "glab", or { create, state? } with your own commands.
 	gitCli: "auto",
+	// Keep a copy of each pi session that ran a Tiny skill, with its checks and retries, in ~/.tiny/telemetry. For retro.
+	telemetry: false,
 	// Lean by default: other extensions, skills and MCP tools use up a small context window.
 	pi: { args: ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-mcp"] },
 	opencode: { args: [] },
@@ -57,15 +61,15 @@ export function loadConfig(repo) {
 	if (repo) config = merge(config, readJson(path.join(repo, ".tiny", "config.json"), {}));
 	const { target, action } = config.context;
 	if (!["handoff", "compact"].includes(action)) throw new Stop(`"context.action" must be "handoff" or "compact".`);
-	if (target !== null && !(target >= MIN_TARGET)) throw new Stop(`"context.target" must be at least ${MIN_TARGET} tokens.`);
+	if (targetError(target)) throw new Stop(`"context.target" ${targetError(target)}.`);
 	config.roles = Object.fromEntries(Object.entries(config.roles).map(([name, value]) => [name, roleModels(config, name, value)]));
 	if (!["draft-pr", "branch"].includes(config.ship)) throw new Stop(`"ship" must be "draft-pr" or "branch".`);
 	checkGitCli(config.gitCli);
+	if (typeof config.telemetry !== "boolean") throw new Stop(`"telemetry" must be true or false.`);
 	if (!["tiny", "openspec"].includes(config.spec)) throw new Stop(`"spec" must be "tiny" or "openspec".`);
 	return config;
 }
 
-const MIN_TARGET = 4000;
 export const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** A role's models in the order to try them, with every setting filled in. */
@@ -89,7 +93,7 @@ function roleModels(config, name, value) {
 			throw new Stop(`${label}: target must be at least ${MIN_TARGET} tokens and below its window of ${full.window}.`);
 		}
 		// The shared target may be too big for one model's window. Keep room there for the refresh itself.
-		full.target ??= config.context.target === null ? Math.floor(full.window * 0.6) : Math.min(config.context.target, Math.floor(full.window * 0.85));
+		full.target ??= targetTokens(config.context.target, full.window);
 		return full;
 	});
 }

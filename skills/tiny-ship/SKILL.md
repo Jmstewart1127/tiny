@@ -8,6 +8,8 @@ disable-model-invocation: true
 
 Write the pull request text. Do not push, commit or open the pull request.
 
+If no diff is given below, run `tiny diff`.
+
 Write `.tiny/pr.md`. The first line is the title, under 70 characters, with no `#`:
 
 ```markdown

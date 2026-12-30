@@ -4,7 +4,7 @@ import { council } from "./council.mjs";
 import { proves, reviewChange } from "./findings.mjs";
 import { gitCli, installed, openPullRequest } from "./forge.mjs";
 import { retro, showProposals } from "./retro.mjs";
-import { commit, skillText } from "./run.mjs";
+import { commit, commitMessage, skillText } from "./run.mjs";
 import { FRAMEWORKS, missingHeadings } from "./spec.mjs";
 import { git, read, readJson, shell, Stop, tail, tryGit, write } from "./util.mjs";
 
@@ -200,6 +200,7 @@ async function attempt(run, dir, { title, text, checks, restore, task }) {
 	const start = git(dir, "rev-parse", "HEAD");
 	const blocked = path.join(dir, ".tiny", "blocked.md");
 	fs.rmSync(blocked, { force: true });
+	let message;
 	await run.phase({
 		skill: "implement", role: run.config.phases.implement, cwd: dir,
 		brief: (role) => [
@@ -218,7 +219,8 @@ async function attempt(run, dir, { title, text, checks, restore, task }) {
 			}
 			try {
 				if (task && run.state.spec === "openspec") framework(run).beforeCommit(run, dir, task);
-				commit(dir, title);
+				message ??= commitMessage(dir, title);
+				commit(dir, message);
 				if (task && run.state.spec === "tiny") framework(run).beforeCommit(run, dir, task);
 			} catch (error) {
 				// Most often a commit hook, which the model can fix.

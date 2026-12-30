@@ -61,7 +61,9 @@ export function checkRetro(repo, text, events) {
 export async function retro(run, cwd) {
 	const events = [...run.events];
 	const failed = events.filter((e) => e.type === "check failed").map((e) => e.skill);
-	const skills = [...new Set(failed)].filter((s) => SKILLS.includes(s)).slice(0, 3);
+	// The ones that had trouble come first, then the ones used last.
+	const recent = events.map((e) => e.skill).reverse();
+	const skills = [...new Set([...failed, ...recent])].filter((s) => SKILLS.includes(s)).slice(0, 3);
 	const file = path.join(cwd, ".tiny", "retro.json");
 	fs.rmSync(file, { force: true });
 	await run.phase({

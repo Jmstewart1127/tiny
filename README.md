@@ -66,7 +66,17 @@ Each skill also works alone in your open session, for example `/skill:tiny-plan`
 
 `/skill:tiny-spec` writes the spec in the format of your [spec framework](#spec-framework) setting. With `openspec` it creates a change from your plan's goal, or from the text you add, and writes the proposal, specs, design and tasks one at a time. Tiny checks each with the openspec CLI and sends errors back to the model twice. If the project has no `openspec/` folder, it offers to create one. To go on with a change, add its name. In opencode, the skill does the same through `tiny spec` and `tiny spec --check`.
 
-`/skill:tiny-implement` works through a spec one task at a time. It takes the next unfinished task from `.tiny/tasks/` or an OpenSpec change (add the change's name if there are several). When the model stops, Tiny runs the task's test and the full suite. A failure goes back to the model twice. After a pass, Tiny ticks the task off and starts the next one in a new session with an empty context, until the change is done. Press Esc to pause. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, its `/handoff` opens each new session, so you see the handoff and can edit it first. It works in your checkout and commits nothing. For a single task of your own, describe it: `/skill:tiny-implement add a --json flag`. In opencode, start each new session yourself.
+`/skill:tiny-implement` works through a spec one task at a time. It takes the next unfinished task from `.tiny/tasks/` or an OpenSpec change (add the change's name if there are several). When the model stops, Tiny runs the task's test and the full suite. A failure goes back to the model twice. After a pass, Tiny ticks the task off, commits it if the project is a git repository, and goes on with the next one, until the change is done. It stays in the same session until the context reaches its [target](#settings), 85% of the window by default. Then it hands off to a new session with an empty context. Press Esc to pause. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, its `/handoff` opens that new session, so you see the handoff and can edit it first. It works in your checkout, on the branch you are on, and never pushes. The model writes each commit message, and Tiny uses the task's title if that message is unusable. A commit holds only the files the task changed. Your own uncommitted changes in other files stay as they are, but if the task edits a file you had already changed, both sets of edits are committed together. `tiny diff` shows everything since the first task. For a single task of your own, describe it: `/skill:tiny-implement add a --json flag`. It is checked with the full suite and committed too. In opencode, start each new session yourself.
+
+`/skill:tiny-retro` learns from how the last skills went, and turns each lesson into a small edit to one of them, whether the skill is one of Tiny's or not. It reads this session and the ones that handed off to it, or your last session if this one used no skill. Add a name to look at one skill: `/skill:tiny-retro tiny-plan`. It proposes at most 3 edits, each backed by an exact quote from the sessions, which Tiny checks. You then choose for each:
+
+- apply it to the skill's file. For a skill inside an installed package, where an update would undo the edit, Tiny edits a copy in your own skills folder, and pi uses that one
+- apply it in this project only, for Tiny's own skills. The edited copy is saved in `.tiny/skills/`
+- skip it
+
+`/skill:tiny-retro history` does the same over many sessions, starting from those that had the most trouble. It needs the **telemetry** setting (`tiny setup --telemetry on`, off by default). That keeps a copy of each pi session that ran a Tiny skill, together with what Tiny saw: the model used, failed checks, retries, full contexts and what you added along the way. Nothing is sent anywhere by keeping it. The copies are in `~/.tiny/telemetry/`, only you can read them, and they hold whole conversations, code included. Delete the folder to clear them. When you run retro, your planner reads them, so a hosted planner's provider sees them too.
+
+In the background loop, retro looks at the skills used in that run instead, and can also propose project notes.
 
 The names carry the prefix because pi and opencode have no `plugin:skill` namespaces.
 
@@ -156,7 +166,7 @@ From the command line, repeat a model option for fallbacks, with `@` for its win
 { "context": { "target": 48000, "action": "handoff" } }
 ```
 
-- `target`: how many tokens a session may reach. The default is 60% of the model's window. For one model, set `target` next to its `window`. A shared target is cut to 85% of a smaller window.
+- `target`: how full a session may get, as a share such as `"70%"` (10% to 90%) or a number of tokens. The default is 85% of the model's window. Lower keeps smaller models sharper, and higher means fewer handoffs. For one model, set `target` in tokens next to its `window`, for background runs. A shared number of tokens is cut to 85% of a smaller window. `tiny setup --target 70%` sets it
 - `action`: at the target, `handoff` writes a handoff and continues in a fresh session. `compact` uses pi's or opencode's own compaction and stays in the session. If compaction fails or frees too little, Tiny hands off.
 - `maxRefreshes`: how often this may happen in one attempt (4).
 
@@ -173,6 +183,7 @@ The same target applies when you run a step skill in pi. At the target, Tiny sto
 - `panels.council`, `panels.debrief`: the roles that take part. They run one after another, for a single GPU. List a role twice for two attempts. A council needs two finished answers to settle anything. If a role drops out, another takes its seat in a new session with a different angle. With fewer than two answers it stops, and in a chain the question comes to you
 - `setup`: runs in each new worktree, for example `npm ci`
 - `test`: the full suite, if detection gets it wrong
+- `telemetry`: `true` keeps pi sessions that ran a Tiny skill, for `/skill:tiny-retro history`
 - `ship`: `draft-pr`, or `branch` to keep everything local
 - `gitCli`: what opens pull requests, see below
 - `pi.args`: by default pi runs without other extensions, skills or MCP, to save context. A provider that comes from an extension needs `-e <path>` here

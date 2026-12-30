@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Check the change against the spec. Do not fix anything.
 
-If no spec is given below, read `openspec/changes/<name>/` (`specs/` and `design.md`), or `.tiny/spec.md`. If no diff is given, use `git diff HEAD` and the new files in `git status`.
+If no spec is given below, read `openspec/changes/<name>/` (`specs/` and `design.md`), or `.tiny/spec.md`. If no diff is given, run `tiny diff`. It shows everything since the first task of this change. If there is no `tiny` command, use `git log` to find where the change began, and `git diff` from there.
 
 1. Go through the spec's Behavior and Edge cases, or its requirements and scenarios, one by one. Find the code and the test for each.
 2. Read the diff for bugs: wrong conditions, missing error handling, broken callers, weakened tests.

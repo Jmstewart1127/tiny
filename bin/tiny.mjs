@@ -15,7 +15,7 @@ import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
 import { checkSpec, initOpenspec, startSpec } from "../src/spec-step.mjs";
-import { finishTask, nextTask } from "../src/task.mjs";
+import { changeDiff, finishTask, nextTask, ownTask } from "../src/task.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
 
 const HELP = `tiny: a development loop for local models
@@ -25,14 +25,15 @@ const HELP = `tiny: a development loop for local models
              [--planner-window N] [--workhorse-window N] [--oracle-window N]
              [--planner-effort L] [--workhorse-effort L] [--oracle-effort L]
                                                   off, minimal, low, medium, high, xhigh or max
-             [--target N] [--when-full handoff|compact]   refresh the context at N tokens
+             [--target N%|N] [--when-full handoff|compact]   refresh the context at N% of the window, or N tokens
              [--harness pi|opencode] [--spec tiny|openspec] [--project]
              [--ship draft-pr|branch] [--test "cmd"] [--setup-command "cmd"]
              [--git-cli auto|gh|glab]                opens pull requests. auto goes by the origin remote
              [--pr-command "cmd"] [--pr-state-command "cmd"]   for any other tool, see the README
+             [--telemetry on|off]    keep sessions that ran Tiny skills in ~/.tiny/telemetry, for retro
              Repeat a model option to add fallbacks, in order. Add @ for one model's window and effort:
                --planner a/big@65536@high --planner b/small@32768
-             --oracle none removes it. --target default goes back to 60%.
+             --oracle none removes it. --target default goes back to 85%.
              With no options, shows the current settings. In pi, /tiny setup is a wizard for all of this.
   tiny models [search]            list local models, whether they are up, and their real window
   tiny doctor                     check the setup, and ask each model for a reply
@@ -53,7 +54,9 @@ const HELP = `tiny: a development loop for local models
       --check                     check it, and give the next part
       --init                      create the openspec/ folder first
   tiny task [change]              show the next unfinished task, to do by hand in your checkout
-      --done <id>                 run its test and the full suite, and tick it off if they pass
+      --done <id>                 run its test and the full suite. If they pass, tick it off and commit it
+      --own "..."                 a task in your own words instead of one from a list
+  tiny diff                       everything since the first task of the current change
 
   tiny proposals [id]             show what retro suggests
   tiny approve <id> <numbers>     apply suggestions
@@ -69,7 +72,7 @@ const { values: flags, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		council: { type: "boolean" }, debrief: { type: "boolean" }, detach: { type: "boolean" }, doc: { type: "boolean" },
-		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
+		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, telemetry: { type: "string" }, own: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
 		planner: { type: "string", multiple: true }, workhorse: { type: "string", multiple: true }, oracle: { type: "string", multiple: true }, "oracle-window": { type: "string" },
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
@@ -186,11 +189,12 @@ const COMMANDS = {
 		if (["failed", "missing"].includes(result.status)) process.exitCode = 1;
 	},
 	async task() {
-		const result = flags.done === undefined ? nextTask(rest[0]) : await finishTask(flags.done, rest[0]);
+		const result = flags.own ? ownTask(text) : flags.done === undefined ? nextTask(rest[0]) : await finishTask(flags.done, rest[0]);
 		if (flags.json) return console.log(JSON.stringify(result));
-		console.log(result.status === "task" ? `${result.brief}\n\nWhen it is finished: tiny task${rest[0] ? ` ${rest[0]}` : ""} --done "${result.id}"` : result.message);
+		console.log(result.status === "task" ? `${result.brief}\n\nWhen it is finished: tiny task${flags.own ? "" : rest[0] ? ` ${rest[0]}` : ""} --done "${result.id}"` : result.message);
 		if (["failed", "blocked", "choose"].includes(result.status)) process.exitCode = 1;
 	},
+	diff: () => console.log(changeDiff()),
 	proposals: () => showProposals(Run.open(repoRoot(), rest[0])),
 	approve() {
 		if (rest.length < 2) throw new Stop("Usage: tiny approve <id> <numbers>");
@@ -223,11 +227,11 @@ const COMMANDS = {
 			const c = loadConfig(flags.project ? repoRoot() : undefined);
 			for (const list of Object.values(c.roles)) list.forEach((m, i) => console.log(`${i ? "  then " : `${m.name}: `}${m.model} via ${m.harness}, ${m.window} token window, ${c.context.action} at ${m.target}, ${m.effort ?? "default"} effort`));
 			if (!Object.keys(c.roles).length) console.log("No models are set yet.");
-			console.log(`spec: ${c.spec}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}`);
+			console.log(`spec: ${c.spec}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}\ntelemetry: ${c.telemetry ? "on, kept on this computer" : "off"}`);
 		};
 		if (flags.json) {
 			const c = loadConfig(flags.project ? repoRoot() : undefined);
-			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, ship: c.ship, gitCli: c.gitCli };
+			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, ship: c.ship, gitCli: c.gitCli, telemetry: c.telemetry };
 			for (const role of ["planner", "workhorse", "oracle"]) values[role] = values[role]?.map(({ model, window, effort }) => ({ model, window, effort }));
 			return console.log(JSON.stringify({ file, exists: fs.existsSync(file), values }));
 		}
@@ -271,7 +275,7 @@ const COMMANDS = {
 			}
 		}
 		const context = {
-			...(flags.target && { target: flags.target === "default" ? null : tokens(flags.target, "--target") }),
+			...(flags.target && { target: flags.target === "default" ? null : flags.target.endsWith("%") ? flags.target : tokens(flags.target, "--target") }),
 			...(flags["when-full"] && { action: flags["when-full"] }),
 		};
 		const next = merge(old, {
@@ -282,6 +286,10 @@ const COMMANDS = {
 		next.roles = roles;
 		if (flags["git-cli"] && flags["pr-command"]) throw new Stop("Use either --git-cli or --pr-command.");
 		if (flags["pr-state-command"] && !flags["pr-command"]) throw new Stop("--pr-state-command needs --pr-command too.");
+		if (flags.telemetry !== undefined) {
+			if (!["on", "off"].includes(flags.telemetry)) throw new Stop("--telemetry must be on or off.");
+			next.telemetry = flags.telemetry === "on";
+		}
 		if (flags["git-cli"]) next.gitCli = flags["git-cli"];
 		if (flags["pr-command"]) next.gitCli = { create: flags["pr-command"], ...(flags["pr-state-command"] && { state: flags["pr-state-command"] }) };
 		write(file, `${JSON.stringify(next, null, 2)}\n`);

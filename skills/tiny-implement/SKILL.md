@@ -1,12 +1,12 @@
 ---
 name: tiny-implement
-description: Implement the next unfinished task of a spec or OpenSpec change, prove it with its test command, and stop. One task per session.
+description: Implement the next unfinished task of a spec or OpenSpec change, prove it with its test command, and go on with the next one after it is checked.
 disable-model-invocation: true
 ---
 
 # Implement
 
-Do one task. Nothing else. The next task gets a new session with an empty context, so never start it here.
+Do one task, then stop. Its checks run after you stop, and only then do you get the next one. Never start another task yourself.
 
 If no task is given below, run `tiny task` and do the one it prints. If it says to choose, ask the user which.
 
@@ -15,12 +15,13 @@ If no task is given below, run `tiny task` and do the one it prints. If it says 
 3. Make the smallest change that passes. Match the style of the code around it.
 4. Run the task's `Test:` command. If it fails, read the error, fix the cause, run it again.
 5. Run the full test suite if one is given.
-6. Only if you ran `tiny task`: run the `--done` command it printed. If that fails, fix the cause and run it again. Then tell the user to start a new session and run this skill again for the next task.
-7. Stop, and say in one or two sentences what changed.
+6. Write `.tiny/commit.md`, the commit message for this task. The first line says what changed, as an instruction and under 72 characters, such as `Quote commas in CSV cells`. Then an empty line, and one to three sentences on why. Match the style of `git log -5 --oneline`.
+7. Only if you ran `tiny task`: run the `--done` command it printed. If that fails, fix the cause and run it again. Then run `tiny task` for the next one. If your context is more than about 85% full, tell the user to start a new session and run this skill again instead.
+8. Stop, and say in one or two sentences what changed.
 
 Rules:
 - Never weaken, skip or delete a test to make it pass.
-- Do not commit, push, or switch branches.
+- Do not commit. Tiny commits your changes once the checks pass. Do not push or switch branches.
 - Do not refactor or fix unrelated code.
 - If the same fix fails twice, stop repeating it. Re-read the error and the code, then try a different cause.
 - When you settle something the spec left open, add one line to `.tiny/decisions.md`: what you chose, and why.

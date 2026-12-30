@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { OPENSPEC, startStub } from "./stub-server.mjs";
+import { chain, isManaged, ownSkill, readProposals, transcript, usedSkills } from "../src/skill-retro.mjs";
+import { records, trouble } from "../src/telemetry.mjs";
 import { wizard } from "../src/wizard.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -21,7 +23,10 @@ const hasPi = (() => {
 async function world(t) {
 	const stub = await startStub();
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tiny-wizard-")));
-	t.after(() => {
+	const children = [];
+	t.after(async () => {
+		// pi saves things on its way out.
+		await Promise.all(children.map((c) => new Promise((resolve) => (c.exitCode ?? c.signalCode) === null ? c.once("exit", resolve).kill() : resolve())));
 		stub.close();
 		fs.rmSync(root, { recursive: true, force: true });
 	});
@@ -36,7 +41,7 @@ async function world(t) {
 			stub: provider(stub.url, [{ id: "stub", contextWindow: 16384, reasoning: true }]),
 		},
 	}));
-	const env = { ...process.env, NODE_TEST_CONTEXT: undefined, TINY_CONFIG: path.join(root, "config.json"), PI_CODING_AGENT_DIR: path.join(root, "pi"), PI_OFFLINE: "1" };
+	const env = { ...process.env, NODE_TEST_CONTEXT: undefined, TINY_CONFIG: path.join(root, "config.json"), PI_CODING_AGENT_DIR: path.join(root, "pi"), PI_OFFLINE: "1", TINY_HOME: path.join(root, "home") };
 	const tiny = (...args) => new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [BIN, ...args], { cwd: repo, env });
 		let out = "";
@@ -45,7 +50,7 @@ async function world(t) {
 		child.on("close", (code) => (code ? reject(new Error(out.trim())) : resolve(out.trim())));
 	});
 	const read = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined);
-	return { stub, repo, env, tiny, saved: () => read(env.TINY_CONFIG), project: () => read(path.join(repo, ".tiny", "config.json")) };
+	return { stub, children, repo, env, tiny, saved: () => read(env.TINY_CONFIG), project: () => read(path.join(repo, ".tiny", "config.json")) };
 }
 
 /** Answers each dialog in turn: a pattern picks the option it matches, a string types, undefined is Esc. */
@@ -75,7 +80,7 @@ function dialogs(answers) {
 
 test("wizard: first setup asks three things, then shows a summary that can be changed", async (t) => {
 	const w = await world(t);
-	const ui = dialogs([/^stub\/stub/, /^high/, /^dead\//, /^32768/, /^branch/, /Planner:/, /^stub\/stub/, /^high/, /fallback/, /^dead/, /^Another/, "nonsense", "20,000", /^Done/, /^Context target/, /tokens/, "9000", /^Save/]);
+	const ui = dialogs([/^stub\/stub/, /^high/, /^dead\//, /^32768/, /^branch/, /Planner:/, /^stub\/stub/, /^high/, /fallback/, /^dead/, /^Another/, "nonsense", "20,000", /^Done/, /^Context target: 85%/, /percentage/, "95", "70%", /Context target: 70%/, /tokens/, "9000", /^Save/]);
 	const out = await wizard(ui, w.tiny);
 	assert.deepEqual(ui.left, []);
 	assert.match(ui.seen[0].title, /^Step 1 of 3\. Planner/);
@@ -127,7 +132,7 @@ test("wizard: a git command of your own is saved exactly, and a refused save ret
 test("pi: /tiny setup, /tiny-setup and /skill:tiny-setup all open the wizard", { skip: !hasPi, timeout: 60_000 }, async (t) => {
 	const w = await world(t);
 	const pi = spawn("pi", ["--mode", "rpc", "--no-extensions", "-e", ROOT, "--model", "stub/stub", "--no-session"], { cwd: w.repo, env: w.env });
-	t.after(() => pi.kill());
+	w.children.push(pi);
 	const waiting = [];
 	const events = [];
 	let rest = "";
@@ -178,7 +183,7 @@ test("pi: a step skill switches the session to the model and effort of its role"
 /** pi in RPC mode, with everything it tells the user. */
 function rpc(t, w) {
 	const pi = spawn("pi", ["--mode", "rpc", "--no-extensions", "-e", ROOT, "--model", "stub/stub"], { cwd: w.repo, env: w.env });
-	t.after(() => pi.kill());
+	w.children.push(pi);
 	const said = [];
 	let rest = "";
 	let check = () => {};
@@ -189,7 +194,7 @@ function rpc(t, w) {
 			const event = JSON.parse(line);
 			if (event.type !== "extension_ui_request") continue;
 			if (event.method === "notify") said.push(event.message);
-			if (event.method === "select") pi.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: event.id, value: event.options[0] })}\n`);
+			if (event.method === "select") pi.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: event.id, value: event.options.find((o) => /this project only/.test(o)) ?? event.options[0] })}\n`);
 		}
 		check();
 	});
@@ -221,14 +226,22 @@ function openspecChange(w) {
 
 test("task: gives one task, and ticks it only after a change and passing checks", async (t) => {
 	const w = await world(t);
-	const { put, tasks } = openspecChange(w);
+	const { put, tasks, git } = openspecChange(w);
 	assert.match(await w.tiny("task"), /Task 1 of 2 in slugs[\s\S]*Add slugify[\s\S]*DESIGN-NOTE[\s\S]*--done "1\.1"/);
 	await assert.rejects(w.tiny("task", "--done", "1.1"), /No files were changed/);
 	put("index.test.mjs", 'import "./index.mjs"; throw new Error("nope");');
 	put("openspec/changes/slugs/tasks.md", tasks().replace("- [ ] 1.1", "- [x] 1.1"));
 	await assert.rejects(w.tiny("task", "--done", "1.1"), /exit code 1: node --test index\.test\.mjs/, "a box the model ticked itself is still checked");
 	put("index.test.mjs", 'import "./index.mjs";');
-	assert.match(await w.tiny("task", "--done", "1.1"), /1 left\. Next: 2\.1 Add titles/);
+	put(".tiny/commit.md", "Turn titles into slugs\n\nLinks broke on spaces.");
+	put(".git/hooks/pre-commit", "#!/bin/sh\necho LINT-ERROR; exit 1");
+	fs.chmodSync(path.join(w.repo, ".git/hooks/pre-commit"), 0o755);
+	put("openspec/changes/slugs/tasks.md", tasks().replace("- [x] 1.1", "- [ ] 1.1"));
+	await assert.rejects(w.tiny("task", "--done", "1.1"), /commit failed[\s\S]*LINT-ERROR/);
+	assert.match(tasks(), /- \[ \] 1\.1/, "not ticked until it is committed");
+	fs.rmSync(path.join(w.repo, ".git/hooks/pre-commit"));
+	assert.match(await w.tiny("task", "--done", "1.1"), /Committed \w+ Turn titles into slugs\. 1 left\. Next: 2\.1 Add titles/);
+	assert.match(git("log", "-1", "--format=%b").toString(), /Links broke on spaces/);
 	assert.match(await w.tiny("task"), /Task 2 of 2[\s\S]*Already done[\s\S]*- 1\.1/);
 	put(".tiny/blocked.md", "Which alphabet?");
 	await assert.rejects(w.tiny("task", "--done", "2.1"), /needs your answer:\nWhich alphabet/);
@@ -238,17 +251,26 @@ test("task: gives one task, and ticks it only after a change and passing checks"
 	await w.tiny("task", ".tiny/tasks");
 	put("a.mjs", "");
 	assert.match(await w.tiny("task", ".tiny/tasks", "--done", "01-a.md"), /last task/);
+	assert.equal(git("show", "--name-only", "--format=%s", "HEAD").toString().trim(), "A\n\na.mjs");
+
+	await w.tiny("task", "--own", "Add a thing");
+	assert.match(await w.tiny("task", "own-words", "--done", "1"), /nothing to check or commit/);
+	await w.tiny("task", "--own", "Add a thing");
+	put("b.mjs", "");
+	assert.match(await w.tiny("task", "own-words", "--done", "1"), /Committed \w+ Add a thing\./);
 	assert.match(await w.tiny("task", ".tiny/tasks"), /Every task in \.tiny\/tasks is done/);
 });
 
-test("pi: tiny-implement does one task per session, and hands off when the context fills up", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+test("pi: tiny-implement goes through the tasks, commits each, and hands off only when the context fills up", { skip: !hasPi, timeout: 90_000 }, async (t) => {
 	const w = await world(t);
 	const file = path.join(w.env.PI_CODING_AGENT_DIR, "models.json");
 	fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("16384", "65536"));
-	await w.tiny("setup", "--planner", "stub/stub@65536", "--workhorse", "stub/stub@65536@low");
-	const { tasks, git } = openspecChange(w);
+	await w.tiny("setup", "--planner", "stub/stub@65536", "--workhorse", "stub/stub@65536@low", "--target", "60%");
+	const { tasks, put, git } = openspecChange(w);
+	put("mine.txt", "not part of any task");
 	const pi = rpc(t, w);
 	await w.tiny("setup", "--workhorse", "dead/big-90B@65536");
+	await w.tiny("setup", "--telemetry", "on");
 	pi.send("/skill:tiny-implement");
 	await pi.until(/was not started/);
 	assert.equal(w.stub.calls.length, 0, "a workhorse that is down does not quietly become another model");
@@ -258,14 +280,40 @@ test("pi: tiny-implement does one task per session, and hands off when the conte
 	assert.match(tasks(), /\[x\] 1\.1[\s\S]*\[x\] 2\.1/);
 
 	// The stub reports a full context in the first implement session.
-	const starts = w.stub.calls.filter((c) => c.tools && !c.toolResults && c.prompt.includes("# Implement"));
+	const starts = w.stub.calls.filter((c) => c.tools && !c.toolResults && /# Implement|^Next task/.test(c.prompt));
 	assert.equal(starts.length, 3, pi.said.join("\n"));
 	assert.match(pi.said.join("\n"), /Context is at 50k tokens\. Handing off/);
 	assert.ok(!starts[0].prompt.includes("FORWARDED-FACT"));
 	assert.ok(starts[1].prompt.includes("FORWARDED-FACT") && starts[1].prompt.includes("Task 1 of 2"), "the same task goes on, with the handoff");
-	assert.ok(starts[2].prompt.includes("Task 2 of 2") && !starts[2].prompt.includes("FORWARDED-FACT"));
+	assert.match(starts[2].prompt, /^Next task[\s\S]*Task 2 of 2/, "the next task stays in the session while there is room");
+	assert.ok(!starts[2].prompt.includes("DESIGN-NOTE"), "what the session has already is not sent again");
 	assert.deepEqual([...new Set(starts.map((c) => c.effort))], ["low"], "new sessions use the workhorse too");
-	assert.equal(git("log", "--oneline").toString().trim().split("\n").length, 1, "nothing is committed");
+	const log = git("log", "--format=%x00%s", "--name-only").toString().split("\0").slice(1).map((c) => c.split("\n").filter(Boolean));
+	assert.deepEqual(log.map(([subject, ...files]) => [subject, files]), [
+		["Add titles in titles.mjs.TAMPERED", ["openspec/changes/slugs/tasks.md", "titles.mjs", "titles.test.mjs"]],
+		["Add slugify in index.mjs", ["index.mjs", "index.test.mjs", "openspec/changes/slugs/tasks.md"]],
+		["first", log[2].slice(1)],
+	]);
+	assert.equal(git("status", "--porcelain").toString().trim(), "?? mine.txt", "the user's own file is left alone");
+	assert.match(pi.said.join("\n"), /Task 1\.1 is done.*the spec changed during the task, in tasks\.md\./, "the stub tampers with the spec");
+	assert.doesNotMatch(pi.said.join("\n"), /Task 2\.1 is done.*the spec changed/);
+	assert.match(await w.tiny("diff"), /slugify[\s\S]*titles/);
+
+	// Retro follows the handoffs back, and the record says what went wrong on the way.
+	pi.send("/skill:tiny-retro implement");
+	await pi.until(/Looking at how tiny-implement went, over 2 sessions/);
+	process.env.TINY_HOME = w.env.TINY_HOME;
+	t.after(() => delete process.env.TINY_HOME);
+	const kept = records(w.repo);
+	assert.equal(kept.length, 1, "one for each session that has ended");
+	assert.deepEqual(kept.flatMap((r) => r.events.map((e) => e.kind)), ["started", "context full"]);
+	assert.equal(kept[0].events[0].model, "stub/stub");
+	assert.ok(kept.every((r) => (fs.statSync(r.file).mode & 0o077) === 0), "only the user can read them");
+	assert.match(trouble(kept).text, /tiny-implement: started 1 times, context full 1\n- .*\(task 1\.1\) on stub\/stub: 50k tokens/);
+	assert.deepEqual(trouble(kept, "plan").skills, []);
+	const later = rpc(t, w);
+	later.send("/skill:tiny-retro history");
+	await later.until(/Looking at how tiny-implement went, over 1 session\./);
 });
 
 const hasOpenspec = (() => {
@@ -313,4 +361,76 @@ test("pi: tiny-spec writes and checks an OpenSpec change when that is the settin
 	await assert.rejects(w.tiny("spec", "add-titles"), /specs artifact is not right yet/);
 	await w.tiny("setup", "--spec", "tiny");
 	assert.match(await w.tiny("spec"), /Tiny's own format/);
+});
+
+test("retro: finds the last skill used, and trusts only exact quotes", (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tiny-retro-")));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const put = (name, text) => {
+		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+		fs.writeFileSync(path.join(dir, name), text);
+		return path.join(dir, name);
+	};
+	const plan = put("skills/tiny-plan/SKILL.md", "Plan it.\nPlan it well.");
+	const other = put("skills/deploy/SKILL.md", "Deploy.");
+	const retro = put("skills/tiny-retro/SKILL.md", "Retro.");
+	const user = (text) => ({ type: "message", message: { role: "user", content: [{ type: "text", text }] } });
+	const run = (name, file) => user(`<skill name="${name}" location="${file}">\nReferences\n\nSECRET-BODY\n</skill>\n\nmake a thing`);
+	const read = (file) => ({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "read", arguments: { path: file } }] } });
+	const entries = [read("skills/deploy/SKILL.md"), run("tiny-plan", plan), user("No, that is the  wrong\nfolder"), run("tiny-retro", retro)];
+	assert.deepEqual(usedSkills([entries], dir).map((u) => u.name), ["tiny-plan", "deploy"], "the last used first, without retro itself, and with one the model loaded itself");
+	assert.deepEqual(usedSkills([entries], dir, "plan"), [{ name: "tiny-plan", file: plan }]);
+	assert.deepEqual(usedSkills([entries], dir, "nothing"), []);
+	const happened = transcript(entries);
+	assert.ok(!happened.includes("SECRET-BODY"), "the skill's own text is not evidence of how it went");
+
+	const problems = (...proposals) => readProposals(put("retro.json", JSON.stringify({ proposals })), (name) => ({ "tiny-plan": plan })[name], happened).data.proposals.map((p) => p.problem);
+	const good = { target: "skill:tiny-plan", find: "well", text: "better", evidence: ["that is the wrong folder"] };
+	const [ok, twice, invented, short] = [...problems(good, { ...good, find: "Plan it" }, { ...good, evidence: ["the user was unhappy"] }), ...problems({ ...good, evidence: ["No"] })];
+	assert.equal(ok, undefined);
+	assert.match(twice, /occurs 2 times/);
+	assert.match(invented, /not an exact quote/);
+	assert.match(short, /at least 12/);
+	assert.match(readProposals(path.join(dir, "none.json"), "", "").error, /was not written/);
+	assert.match(problems({ ...good, target: "skill:elsewhere" })[0], /not a skill that can be changed/);
+	assert.equal(isManaged(plan), false);
+	const packaged = put("node_modules/x/SKILL.md", "Text");
+	put("node_modules/x/more.md", "More");
+	assert.equal(isManaged(packaged), true);
+	assert.equal(ownSkill(packaged, path.join(dir, "agent")), path.join(dir, "agent", "skills", "x", "SKILL.md"));
+	assert.ok(fs.existsSync(path.join(dir, "agent", "skills", "x", "more.md")), "the whole folder is copied");
+
+	const one = put("s/1.jsonl", '{"type":"session"}\n');
+	const two = put("s/2.jsonl", `${JSON.stringify({ type: "session", parentSession: one })}\n`);
+	assert.deepEqual(chain(two), [one, two]);
+	assert.deepEqual(chain(undefined), []);
+});
+
+test("pi: tiny-retro improves the skill just used, and the next use has the approved edit", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	const w = await world(t);
+	await w.tiny("setup", "--planner", "stub/stub@65536", "--workhorse", "stub/stub@65536");
+	const packaged = path.join(ROOT, "skills", "tiny-plan", "SKILL.md");
+	const before = fs.readFileSync(packaged, "utf8");
+	const first = rpc(t, w);
+	first.send("/skill:tiny-retro");
+	await first.until(/No skill was used/);
+	first.send("/skill:tiny-plan add slugify");
+	while (!fs.existsSync(path.join(w.repo, ".tiny", "plan.md"))) await new Promise((r) => setTimeout(r, 100));
+	await new Promise((r) => setTimeout(r, 1000));
+	first.send("/skill:tiny-retro");
+	await first.until(/Applied 1 of 1/);
+	assert.match(first.said.join("\n"), /Looking at how tiny-plan went, over 1 session\.[\s\S]*Try 1 of 2[\s\S]*1 proposal/, "an invented quote is sent back");
+	assert.equal(fs.readFileSync(packaged, "utf8"), before);
+	assert.match(fs.readFileSync(path.join(w.repo, ".tiny", "skills", "plan.md"), "utf8"), /^# Plan[\s\S]*EDITED-BY-RETRO/);
+
+	// A new session: the edit is in use, and retro still finds the skill in the session before.
+	const second = rpc(t, w);
+	const from = w.stub.calls.length;
+	second.send("/skill:tiny-retro");
+	await second.until(/Looking at how tiny-plan went/);
+	while (w.stub.calls.length === from) await new Promise((r) => setTimeout(r, 100));
+	assert.match(w.stub.calls[from].prompt, /### Session 1 of 1, before this one[\s\S]*I will add slugify/);
+	const third = rpc(t, w);
+	third.send("/skill:tiny-plan add slugify");
+	while (!w.stub.calls.some((c) => /^<skill name="tiny-plan"[\s\S]*EDITED-BY-RETRO[\s\S]*add slugify$/.test(c.prompt))) await new Promise((r) => setTimeout(r, 100));
 });

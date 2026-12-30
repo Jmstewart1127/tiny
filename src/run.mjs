@@ -252,8 +252,19 @@ export function commit(dir, message, allowEmpty = false) {
 	git(dir, "commit", "-q", ...(allowEmpty ? ["--allow-empty", "--no-verify"] : []), "-m", message);
 }
 
+/** The message the model left in .tiny/commit.md if it is usable, or the task's title. The file is used once. */
+export function commitMessage(dir, title) {
+	const file = path.join(dir, ".tiny", "commit.md");
+	const [subject = "", ...body] = read(file).trim().split("\n");
+	fs.rmSync(file, { force: true });
+	const usable = subject.length >= 10 && subject.length <= 90 && !/^(#|```|[-*] )/.test(subject);
+	// "1.2 Add a thing." is a good heading for a list, but not for a commit.
+	const plain = title.replace(/^[\d.]+\s+/, "").replace(/\.$/, "");
+	return usable ? [subject.trim(), body.join("\n").trim()].filter(Boolean).join("\n\n") : plain;
+}
+
 /** Keep .tiny/ out of commits without changing the project's own .gitignore. */
-function ignoreTiny(repo) {
+export function ignoreTiny(repo) {
 	const file = path.join(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude");
 	const text = read(file);
 	if (!text.split("\n").includes(".tiny/")) write(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}.tiny/\n`);

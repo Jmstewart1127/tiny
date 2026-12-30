@@ -48,7 +48,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			const to = /File to edit: `([^`]+)`/.exec(prompt)[1];
 			return { run: file(to, once("reword") ? OPENSPEC.tasks.replace("Add titles", "Reworded") : OPENSPEC.tasks) };
 		}
-		if (is("Implement") && prompt.includes("# Task 2.1")) {
+		if ((is("Implement") || prompt.startsWith("Next task")) && prompt.includes("# Task 2.1")) {
 			if (toolResults) return null;
 			if (asks && !prompt.includes("## Decision already made")) return { run: file(".tiny/blocked.md", "Which alphabet?") };
 			return { run: `${file("titles.mjs", "export const title = (s) => s.toUpperCase();")}\n${file("titles.test.mjs", 'import test from "node:test";\nimport "./titles.mjs";\ntest("titles", () => {});')}` };
@@ -71,6 +71,9 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			] }))}` };
 		}
 		if (is("Ship")) return toolResults ? null : { run: file(".tiny/pr.md", "Add slugify\n\n## What\nAdds slugify\n\n## Testing\n- node --test") };
+		const skillRetro = (quote) => ({ run: file(".tiny/retro.json", JSON.stringify({ summary: "The plan was too short at first", proposals: [{ target: "skill:tiny-plan", find: "Decide how to build the goal.", text: "Decide how to build the goal. EDITED-BY-RETRO", why: "headings were missing", evidence: [quote] }] })) });
+		if (is("Retro") && prompt.includes("### Skill to improve")) return toolResults ? null : skillRetro("the user was very unhappy");
+		if (prompt.startsWith("Fix .tiny/retro.json")) return toolResults ? null : skillRetro("I will add slugify.");
 		if (is("Retro")) return toolResults ? null : { run: file(".tiny/retro.json", JSON.stringify({ summary: "ok", proposals: [{ target: "notes", find: "", text: "- Plans need every heading.", why: "one retry", evidence: ["E2"] }], backlog: [] })) };
 		return null;
 	}

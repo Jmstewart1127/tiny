@@ -137,18 +137,32 @@ export async function wizard(ui, tiny) {
 	};
 
 	const pickTarget = async () => {
-		const choice = await choose("Context target: when should a session be refreshed?", [["At 60% of each model's window", null], ["At a number of tokens...", "other"]], now().target === null ? null : "other");
-		return choice === "other" ? askTokens("Refresh a session at this many tokens", 4000) : choice;
+		const { target } = now();
+		const shares = [...new Set([typeof target === "string" ? target : "85%", "85%", "75%", "60%", "50%"])];
+		const choice = await choose("Context target: how full may a session get before a handoff?\nLower keeps smaller models sharper. Higher means fewer handoffs.", [
+			...shares.map((s) => [`${s} of the window${s === "85%" ? "  (default)" : ""}`, s === "85%" ? null : s]),
+			["Another percentage...", "percent"],
+			["A number of tokens...", "tokens"],
+		], target === "85%" ? null : typeof target === "number" ? "tokens" : target);
+		if (choice === "tokens") return askTokens("Refresh a session at this many tokens", 4000);
+		if (choice !== "percent") return choice;
+		for (let note = ""; ; note = "\nEnter a whole number from 10 to 90.") {
+			const text = await ui.input(`Refresh a session at this percentage of its window${note}`, "for example 70");
+			if (text === undefined) return BACK;
+			const share = Number(text.replace(/%\s*$/, "").trim());
+			if (Number.isInteger(share) && share >= 10 && share <= 90) return `${share}%`;
+		}
 	};
 
 	const ROWS = {
 		planner: ["Planner", () => describeAll(now().planner), pickRole],
 		workhorse: ["Workhorse", () => describeAll(now().workhorse), pickRole],
 		oracle: ["Oracle", () => describeAll(now().oracle), pickRole],
-		target: ["Context target", () => (now().target === null ? "60% of each window" : `${now().target} tokens`), pickTarget],
+		target: ["Context target", () => (typeof now().target === "number" ? `${now().target} tokens` : `${now().target ?? "85%"} of each window`), pickTarget],
 		action: ["At the target", () => now().action, () => choose("When a session reaches its target", [["handoff  (continue in a fresh session, best for smaller models)", "handoff"], ["compact  (shrink the same session)", "compact"]], now().action)],
 		spec: ["Specs", () => now().spec, () => choose("Where do specs live?", [["tiny  (temporary files)", "tiny"], ["openspec  (kept in the repository, needs the openspec command)", "openspec"]], now().spec)],
 		ship: ["Shipping", () => now().ship, () => pickShip()],
+		telemetry: ["Telemetry", () => (now().telemetry ? "on" : "off"), () => choose("Telemetry: keep a copy of each session that runs a Tiny skill, for /skill:tiny-retro history?\nThe copies hold the whole conversation, code included. They stay on this computer, in ~/.tiny/telemetry.", [["off", false], ["on", true]], now().telemetry)],
 		gitCli: ["Git CLI", () => now().gitCli.create ?? now().gitCli, pickGitCli],
 	};
 
@@ -206,6 +220,7 @@ export function toArgs(values) {
 	if (values.action) args.push(`--when-full=${values.action}`);
 	if (values.spec) args.push(`--spec=${values.spec}`);
 	if (values.ship) args.push(`--ship=${values.ship}`);
+	if (values.telemetry !== undefined) args.push(`--telemetry=${values.telemetry ? "on" : "off"}`);
 	if (values.gitCli) args.push(values.gitCli.create ? `--pr-command=${values.gitCli.create}` : `--git-cli=${values.gitCli}`);
 	return args;
 }

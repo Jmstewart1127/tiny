@@ -31,7 +31,7 @@ async function world(harness, config = {}, stubOptions = {}) {
 		NODE_TEST_CONTEXT: undefined, // or a nested node --test passes without running
 		PATH: `${root}/bin:${process.env.PATH}`,
 		TINY_HOME: `${root}/tiny-home`,
-		TINY_CONFIG: put("config.json", JSON.stringify({ harness, gitCli: "gh", roles: { planner: { model: "stub/stub" }, workhorse: { model: "stub/stub" } }, ...config })),
+		TINY_CONFIG: put("config.json", JSON.stringify({ harness, gitCli: "gh", context: { target: "60%" }, roles: { planner: { model: "stub/stub" }, workhorse: { model: "stub/stub" } }, ...config })),
 		PI_CODING_AGENT_DIR: `${root}/pi`,
 		PI_OFFLINE: "1",
 		OPENSPEC_TELEMETRY: "0",
