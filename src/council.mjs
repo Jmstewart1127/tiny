@@ -10,6 +10,9 @@ const ANGLES = [
 	"Reuse what this codebase already has. Add as little new structure as possible.",
 ];
 
+/** One answer settles nothing: there is no second view to judge it against. */
+const QUORUM = 2;
+
 const shuffle = (list) => {
 	const out = [...list];
 	for (let i = out.length - 1; i > 0; i--) {
@@ -59,7 +62,9 @@ export async function council(run, { task, doc, from = "HEAD", dirty = false, do
 	const rubric = read(rubricFile);
 
 	const candidates = [];
-	for (const [i, role] of config.panels.council.entries()) {
+	let seat = 0;
+	const sit = async (role) => {
+		const i = seat++;
 		const dir = await run.worktree(`council-${i + 1}`, { from: base });
 		dirs.push(dir);
 		const file = path.join(dir, ".tiny", "candidate.md");
@@ -84,33 +89,46 @@ export async function council(run, { task, doc, from = "HEAD", dirty = false, do
 			if (!(error instanceof Stop)) throw error;
 			run.log("candidate dropped out", { message: `${role}: ${error.message}` });
 		}
+	};
+	for (const role of config.panels.council) await sit(role);
+	// Fill empty seats, first with a role that just worked. A new session and another angle make it a separate answer.
+	const spares = [...new Set([...candidates.map((c) => c.role), ...(config.roles.oracle ? ["oracle"] : []), config.judge])];
+	while (candidates.length < QUORUM && spares.length) {
+		const role = spares.shift();
+		run.log("council seat filled", { message: `${role} takes an extra seat, since a council needs ${QUORUM} answers.` });
+		await sit(role);
 	}
-	if (!candidates.length) throw new Stop("Every council candidate failed.");
+	if (candidates.length < QUORUM) {
+		const kept = candidates.map((c) => {
+			const file = path.join(run.dir, "council", `unjudged-${c.role}.${doc ? "md" : "diff"}`);
+			write(file, c.content);
+			return file;
+		});
+		throw new Stop(`The council settled nothing: it needs ${QUORUM} finished answers and got ${candidates.length}.${kept.length ? ` The one answer is in ${kept[0]}` : ""}`);
+	}
 
 	// Random labels, so the judge cannot favor an order or a model.
 	const labelled = shuffle(candidates).map((c, i) => ({ ...c, label: String.fromCharCode(65 + i) }));
 	let winner = labelled[0];
-	let verdict = { base: winner.label, why: "Only one candidate finished.", grafts: [] };
-	if (labelled.length > 1) {
-		for (const c of labelled) write(path.join(desk, ".tiny", "council", `${c.label}.${doc ? "md" : "diff"}`), c.content);
-		const judgeFile = path.join(desk, ".tiny", "judge.json");
-		const labels = labelled.map((c) => c.label);
-		await run.phase({
-			skill: "council/judge", role: config.judge, cwd: desk,
-			brief: (role) => [
-				taskText,
-				`## Criteria\n\n${rubric}`,
-				doc ? "" : "Every candidate below passed the test suite, or the project has none.",
-				...labelled.map((c) => `${run.block(role, `Candidate ${c.label} (full text: .tiny/council/${c.label}.${doc ? "md" : "diff"})`, c.content, 0.4 / labelled.length)}\n\n${run.block(role, `Rationale ${c.label}`, c.rationale, 0.02)}`),
-			].filter(Boolean).join("\n\n"),
-			gate: () => {
-				const { error, verdict: v } = parseJudge(read(judgeFile), labels);
-				if (v) verdict = v;
-				return error;
-			},
-		});
-		winner = labelled.find((c) => c.label === verdict.base);
-	}
+	let verdict = { base: winner.label, why: "", grafts: [] };
+	for (const c of labelled) write(path.join(desk, ".tiny", "council", `${c.label}.${doc ? "md" : "diff"}`), c.content);
+	const judgeFile = path.join(desk, ".tiny", "judge.json");
+	const labels = labelled.map((c) => c.label);
+	await run.phase({
+		skill: "council/judge", role: config.judge, cwd: desk,
+		brief: (role) => [
+			taskText,
+			`## Criteria\n\n${rubric}`,
+			doc ? "" : "Every candidate below passed the test suite, or the project has none.",
+			...labelled.map((c) => `${run.block(role, `Candidate ${c.label} (full text: .tiny/council/${c.label}.${doc ? "md" : "diff"})`, c.content, 0.4 / labelled.length)}\n\n${run.block(role, `Rationale ${c.label}`, c.rationale, 0.02)}`),
+		].filter(Boolean).join("\n\n"),
+		gate: () => {
+			const { error, verdict: v } = parseJudge(read(judgeFile), labels);
+			if (v) verdict = v;
+			return error;
+		},
+	});
+	winner = labelled.find((c) => c.label === verdict.base);
 
 	if (verdict.grafts.length) {
 		const file = path.join(winner.dir, ".tiny", "candidate.md");

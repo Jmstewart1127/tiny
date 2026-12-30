@@ -170,7 +170,7 @@ The same target applies when you run a step skill in pi. At the target, Tiny sto
 
 - `roles`: add as many as you like, for example a `critic` for the panels. A model can also set `target`, `effort` and `harness`
 - `phases`: which role runs each phase
-- `panels.council`, `panels.debrief`: the roles that take part. They run one after another, for a single GPU. List a role twice for two attempts
+- `panels.council`, `panels.debrief`: the roles that take part. They run one after another, for a single GPU. List a role twice for two attempts. A council needs two finished answers to settle anything. If a role drops out, another takes its seat in a new session with a different angle. With fewer than two answers it stops, and in a chain the question comes to you
 - `setup`: runs in each new worktree, for example `npm ci`
 - `test`: the full suite, if detection gets it wrong
 - `ship`: `draft-pr`, or `branch` to keep everything local

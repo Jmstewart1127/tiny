@@ -12,7 +12,7 @@ const file = (name, body) => `mkdir -p "$(dirname ${name})" && cat > ${name} <<'
 const TEST = `import test from "node:test";\nimport assert from "node:assert";\nimport { slugify } from "./index.mjs";\ntest("slugify", () => assert.equal(slugify("A b"), "a-b"));`;
 
 /** An OpenAI-compatible server that plays a small model with typical mistakes. */
-export function startStub({ asks = false, weak = false } = {}) {
+export function startStub({ asks = false, weak = false, lone = false } = {}) {
 	const calls = [];
 	const seen = {};
 	const once = (key) => !seen[key] && (seen[key] = true);
@@ -26,7 +26,7 @@ export function startStub({ asks = false, weak = false } = {}) {
 		if (is("Handoff")) return toolResults ? null : { run: file(".tiny/handoff.md", "## Goal\nslugify\n## Done\n- nothing\n## State\nFORWARDED-FACT\n## Next\n1. Write slugify\n## Learned\n- none") };
 		if (is("Frame the council")) return toolResults ? null : { run: file(".tiny/rubric.md", "- small\n- tested\n- handles empty input") };
 		if (is("Council candidate")) {
-			if (toolResults) return null;
+			if (toolResults || (lone && !prompt.includes("Make the smallest change"))) return null;
 			if (prompt.includes("An implementer is blocked")) return { run: file(".tiny/candidate.md", "COUNCIL-DECISION: ASCII only.") };
 			return prompt.includes("A document, in")
 				? { run: file(".tiny/candidate.md", PLAN) }

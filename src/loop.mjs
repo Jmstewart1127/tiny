@@ -183,6 +183,10 @@ async function implement(run, dir, job) {
 		const { text } = await council(run, {
 			doc: true, from: git(dir, "rev-parse", "HEAD"),
 			task: `An implementer is blocked. Decide, so that they can continue. Answer in under 200 words, and start with the decision in one sentence.\n\n${question}\n\n${job.text}\n\n## Spec\n\n${specOf(run, dir).slice(0, 8000)}`,
+		}).catch((stop) => {
+			// Without a settled answer, the question goes to the user.
+			if (!(stop instanceof Stop)) throw stop;
+			throw new Stop(`${stop.message}\n${error.message}`);
 		});
 		fs.appendFileSync(path.join(dir, ".tiny", "decisions.md"), `- ${job.title}, settled by a council: ${text.trim().replace(/\s*\n\s*/g, " ")}\n`);
 		await attempt(run, dir, { ...job, text: `${job.text}\n\n## Decision already made\n\n${text}` });

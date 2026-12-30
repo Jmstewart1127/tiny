@@ -290,6 +290,25 @@ test("a role falls back to its next model, and remembers which one was down", { 
 	assert.equal(out.match(/model unavailable: dead\/gone/g).length, 1, "the dead model is not tried before every step");
 });
 
+test("council: two answers are needed to settle anything", { skip: !installed("pi"), timeout: 120_000 }, async (t) => {
+	const roles = { planner: "stub/stub", workhorse: "dead/gone" };
+	const w = await world("pi", { roles });
+	t.after(w.close);
+	const { code, out } = await w.tiny("council", "--doc", "which cache?");
+	assert.equal(code, 0, out);
+	assert.match(out, /candidate dropped out[\s\S]*council seat filled: planner takes an extra seat[\s\S]*council winner/);
+	const angles = w.stub.calls.filter((c) => c.prompt.trimStart().startsWith("# Council candidate") && !c.toolResults).map((c) => /## Your angle\s+(.+)/.exec(c.prompt)[1]);
+	assert.equal(new Set(angles).size, 2, "the extra seat has its own angle");
+	assert.ok(w.stub.calls.some((c) => c.prompt.trimStart().startsWith("# Judge the council")));
+
+	const alone = await world("pi", { roles }, { lone: true });
+	t.after(alone.close);
+	const stopped = await alone.tiny("council", "--doc", "which cache?");
+	assert.equal(stopped.code, 1, stopped.out);
+	assert.match(stopped.out, /settled nothing: it needs 2 finished answers and got 1\. The one answer is in \S+unjudged-planner\.md/);
+	assert.ok(!alone.stub.calls.some((c) => c.prompt.trimStart().startsWith("# Judge the council")));
+});
+
 test("setup writes fallbacks, the oracle and the context target, and rejects bad values", async (t) => {
 	const w = await world("pi");
 	t.after(w.close);
