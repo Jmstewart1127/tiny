@@ -15,6 +15,7 @@ import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
 import { checkSpec, initOpenspec, startSpec } from "../src/spec-step.mjs";
+import { checkTdd, startTdd } from "../src/tdd.mjs";
 import { changeDiff, finishTask, nextTask, ownTask } from "../src/task.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
 
@@ -56,6 +57,8 @@ const HELP = `tiny: a development loop for local models
   tiny task [change]              show the next unfinished task, to do by hand in your checkout
       --done <id>                 run its test and the full suite. If they pass, tick it off and commit it
       --own "..."                 a task in your own words instead of one from a list
+  tiny tdd ["the bug"]            fix a bug test-first, by hand. Without a bug, goes on with the last one
+      --check                     check that the test fails, or later that the fix passes it
   tiny diff                       everything since the first task of the current change
 
   tiny proposals [id]             show what retro suggests
@@ -187,6 +190,12 @@ const COMMANDS = {
 		if (flags.json) return console.log(JSON.stringify(result));
 		console.log(result.status === "artifact" ? `${result.brief}\n\nWhen it is written: tiny spec --check` : result.message);
 		if (["failed", "missing"].includes(result.status)) process.exitCode = 1;
+	},
+	async tdd() {
+		const result = flags.check ? await checkTdd() : startTdd(text);
+		if (flags.json) return console.log(JSON.stringify(result));
+		console.log([result.message, result.brief && `${result.brief}\n\nWhen this stage is finished: tiny tdd --check`].filter(Boolean).join("\n\n"));
+		if (["failed", "blocked"].includes(result.status)) process.exitCode = 1;
 	},
 	async task() {
 		const result = flags.own ? ownTask(text) : flags.done === undefined ? nextTask(rest[0]) : await finishTask(flags.done, rest[0]);

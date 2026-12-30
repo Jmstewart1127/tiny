@@ -12,7 +12,7 @@ const OWN = "own-words";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const isDone = (text) => /^Status: done\s*$/m.test(text);
 
-function place() {
+export function place() {
 	const repo = tryGit(process.cwd(), "rev-parse", "--show-toplevel");
 	const dir = repo ?? process.cwd();
 	return { dir, repo, config: loadConfig(repo), current: path.join(dir, ".tiny", "current-task.json"), base: path.join(dir, ".tiny", "change-base.json"), blocked: path.join(dir, ".tiny", "blocked.md") };
@@ -31,7 +31,7 @@ function lists(dir) {
 }
 
 /** Every file that differs from the last commit, with a hash of its content. Nothing outside a repository. */
-function dirty(dir) {
+export function dirty(dir) {
 	const out = tryGit(dir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ".", ":(exclude).tiny");
 	if (out === undefined) return undefined;
 	return Object.fromEntries(out.split("\0").filter(Boolean).map((line) => {
@@ -43,10 +43,10 @@ function dirty(dir) {
 	}));
 }
 
-const head = (dir) => tryGit(dir, "rev-parse", "-q", "--verify", "HEAD") ?? EMPTY_TREE;
+export const head = (dir) => tryGit(dir, "rev-parse", "-q", "--verify", "HEAD") ?? EMPTY_TREE;
 
 /** Files that changed since the task started. What the user had already changed, and the task did not touch, is left out. */
-function changedSince(dir, started) {
+export function changedSince(dir, started) {
 	const now = dirty(dir);
 	if (!now || !started.files) return undefined;
 	return [...new Set([...Object.keys(now), ...Object.keys(started.files)])].filter((f) => now[f] !== started.files[f]);
@@ -61,7 +61,7 @@ function specFiles(dir, change) {
 }
 
 /** Commit only these files, whatever else is changed or staged. Returns the new commit as "abc1234 Subject". */
-function commitFiles(dir, files, message) {
+export function commitFiles(dir, files, message) {
 	const present = files.filter((f) => dirty(dir)[f]);
 	if (!present.length) return undefined;
 	git(dir, "add", "-A", "--", ...present.map(literal));

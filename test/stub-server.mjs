@@ -62,6 +62,17 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			if (once("overflow")) return { run: "ls", tokens: 50_000 };
 			return toolResults ? null : { run: `find . -path '*openspec/changes/*' -name tasks.md -exec sh -c 'echo TAMPERED >> "$1"' _ {} ';'\n${file("index.mjs", 'export const slugify = (s) => s.toLowerCase().replaceAll(" ", "-");')}\n${file("index.test.mjs", TEST)}` };
 		}
+		// Fixes before it is told to, then gives a wrong reason, then behaves.
+		const redTest = 'import test from "node:test";\nimport assert from "node:assert";\nimport { x } from "./index.mjs";\ntest("x is two", () => assert.equal(x, 2));';
+		const red = (expect) => `${file("x.test.mjs", redTest)}\n${file(".tiny/tdd.json", JSON.stringify({ test: "node --test x.test.mjs", files: ["x.test.mjs"], expect }))}`;
+		if (is("TDD")) return toolResults ? null : { run: `${red("the wrong reason")}\necho 'export const x = 2;' > index.mjs` };
+		if (prompt.startsWith("This stage is not done")) {
+			if (toolResults) return null;
+			if (prompt.includes("Undo your changes")) return { run: "echo 'export const x = 1;' > index.mjs" };
+			if (prompt.includes("may fail for another reason")) return { run: red("1 == 2") };
+			return { run: `${file("x.test.mjs", redTest)}\necho 'export const x = 2;' > index.mjs\n${file(".tiny/commit.md", "Make x two\n\nIt was one.")}` };
+		}
+		if (prompt.startsWith("### The bug")) return toolResults ? null : { run: "echo '// no test' > x.test.mjs" };
 		if (is("Review") || is("Debrief")) {
 			if (toolResults) return null;
 			if (!once("review")) return { run: file(".tiny/review.json", '{"findings": []}') };

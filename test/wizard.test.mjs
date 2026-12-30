@@ -434,3 +434,58 @@ test("pi: tiny-retro improves the skill just used, and the next use has the appr
 	third.send("/skill:tiny-plan add slugify");
 	while (!w.stub.calls.some((c) => /^<skill name="tiny-plan"[\s\S]*EDITED-BY-RETRO[\s\S]*add slugify$/.test(c.prompt))) await new Promise((r) => setTimeout(r, 100));
 });
+
+test("tdd: the test must fail for the stated reason, then stay the same while the fix passes it", async (t) => {
+	const w = await world(t);
+	const { put, git } = openspecChange(w);
+	put("mine.txt", "the user's own");
+	await assert.rejects(w.tiny("tdd"), /Say what the bug is/);
+	assert.match(await w.tiny("tdd", "x should be 2"), /The bug\n\nx should be 2[\s\S]*Stage 1/);
+	const proof = (more) => put(".tiny/tdd.json", JSON.stringify({ test: "node x.test.mjs", files: ["x.test.mjs"], expect: "x is wrong", ...more }));
+	const check = () => w.tiny("tdd", "--check");
+	await assert.rejects(check(), /tdd\.json was not written/);
+	put("x.test.mjs", 'import "./index.mjs";');
+	proof();
+	await assert.rejects(check(), /must fail while the bug exists/);
+	put("x.test.mjs", 'import { x } from "./index.mjs"; if (x !== 2) throw new Error("x is wrong");');
+	put("index.mjs", "export const x = 3;\n");
+	await assert.rejects(check(), /only adds a test\. Undo your changes to index\.mjs/);
+	put("index.mjs", "export const x = 1;\n");
+	proof({ files: [] });
+	await assert.rejects(check(), /Undo your changes to x\.test\.mjs, or add the file to "files"/);
+	proof({ expect: "something else" });
+	await assert.rejects(check(), /may fail for another reason/);
+	proof();
+	assert.match(await check(), /fails because of the bug: x is wrong[\s\S]*Stage 2[\s\S]*Do not change x\.test\.mjs/);
+	assert.match(await w.tiny("tdd"), /Stage 2/, "goes on where it was");
+	await assert.rejects(check(), /code was not changed/);
+	const red = fs.readFileSync(path.join(w.repo, "x.test.mjs"), "utf8");
+	put("x.test.mjs", "");
+	put("index.mjs", "export const x = 2;\n");
+	await assert.rejects(check(), /test may not change[\s\S]*x\.test\.mjs/);
+	put("x.test.mjs", red);
+	assert.match(await check(), /The bug is fixed\.\nBefore the fix, `node x\.test\.mjs` failed with: x is wrong\nAfter it, the command passes[\s\S]*Committed \w+ x should be 2/);
+	assert.equal(git("show", "--name-only", "--format=", "HEAD").toString().trim(), "index.mjs\nx.test.mjs");
+	assert.equal(git("status", "--porcelain").toString().trim(), "?? mine.txt");
+
+	await w.tiny("tdd", "another bug");
+	put(".tiny/tdd.json", JSON.stringify({ impractical: "It only happens on the production printer" }));
+	assert.match(await check(), /There is no failing test\. It only happens/);
+	put("index.mjs", "export const x = 4;\n");
+	assert.match(await check(), /No test showed the bug before the fix[\s\S]*Check the fix yourself/);
+});
+
+test("pi: tiny-tdd takes a careless model through both stages", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	const w = await world(t);
+	await w.tiny("setup", "--planner", "stub/stub@65536", "--workhorse", "stub/stub@65536@low");
+	const { git } = openspecChange(w);
+	const pi = rpc(t, w);
+	pi.send("/skill:tiny-tdd");
+	await pi.until(/Say what the bug is/);
+	pi.send("/skill:tiny-tdd x should be 2");
+	await pi.until(/The bug is fixed/);
+	const said = pi.said.join("\n");
+	assert.match(said, /Try 1 of 2[\s\S]*Try 2 of 2[\s\S]*fails because of the bug: 1 == 2[\s\S]*Try 1 of 2[\s\S]*The bug is fixed/);
+	assert.match(git("log", "-1", "--format=%s", "--name-only").toString(), /Make x two\n\nindex\.mjs\nx\.test\.mjs/);
+	assert.deepEqual([...new Set(w.stub.calls.map((c) => c.effort))], ["low"], "the workhorse does it");
+});

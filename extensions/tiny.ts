@@ -7,6 +7,7 @@
  *   /skill:tiny-plan      a step on its own, in this session. It switches the session to that step's model
  *   /skill:tiny-implement  the next unfinished task. Once its checks pass, the one after it starts
  *   /skill:tiny-spec      with "openspec", one artifact at a time, each checked before the next
+ *   /skill:tiny-tdd <bug>  a failing test first, then the fix. Code checks both
  *   /skill:tiny-retro [name]  how the skills just used could be improved. You approve each edit
  *   /skill:tiny-retro history [name]  the same, from the sessions that the telemetry setting kept
  *   /tiny-next [change]   start the next task in a new session
@@ -27,8 +28,8 @@ import { wizard } from "../src/wizard.mjs";
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "tiny.mjs");
 const BIN_FOLDER = path.join(path.dirname(BIN), "path");
 /** Skills that do one phase's work in the open session. The others only call the tiny command. */
-const PHASE_OF: Record<string, string> = { plan: "plan", spec: "spec", implement: "implement", review: "review", debrief: "review", ship: "ship", retro: "retro" };
-const COMMANDS = ["status", "stop", "resume", "proposals", "approve", "archive", "doctor", "models", "setup", "task", "spec", "diff"];
+const PHASE_OF: Record<string, string> = { plan: "plan", spec: "spec", implement: "implement", tdd: "implement", review: "review", debrief: "review", ship: "ship", retro: "retro" };
+const COMMANDS = ["status", "stop", "resume", "proposals", "approve", "archive", "doctor", "models", "setup", "task", "spec", "diff", "tdd"];
 
 /** True when the context has reached the target from the settings. */
 function overTarget(ctx: ExtensionContext) {
@@ -286,6 +287,17 @@ export default function (pi: ExtensionAPI) {
 			if (next.list !== "own-words") ctx.ui.notify(`Task ${next.id} of ${next.list}: ${next.title}. ${next.left - 1} more after it.`, "info");
 			return { action: "transform", text: `/skill:tiny-implement ${next.brief}${carry}` };
 		}
+		if (skill === "tdd") {
+			try {
+				const bug = event.text.trim().replace(/^\S+\s*/, "");
+				const next = JSON.parse(await tiny(ctx.cwd, ["tdd", "--json", "--", bug]));
+				return { action: "transform", text: `/skill:tiny-tdd ${next.brief}${carry}` };
+			} catch (error) {
+				work = undefined;
+				ctx.ui.notify((error as Error).message, "warning");
+				return { action: "handled" };
+			}
+		}
 		if (skill === "retro") {
 			const found = retroBrief(words, ctx);
 			if (!found) {
@@ -445,6 +457,29 @@ export default function (pi: ExtensionAPI) {
 		pi.sendUserMessage(specPrompt(next));
 	}
 
+	/** Check that the test fails, then that the fix passes it. */
+	async function checkTdd(ctx: ExtensionContext) {
+		ctx.ui.setStatus("tiny", "Tiny: running the test");
+		const result = await tiny(ctx.cwd, ["tdd", "--check", "--json"]).then(JSON.parse).finally(() => ctx.ui.setStatus("tiny", undefined));
+		// Read the outcome even when the user has moved on: the runner has saved it already.
+		if (result.status === "failed") note(tries < MAX_TRIES ? "check failed" : "gave up", ctx, result.message);
+		else if (result.status !== "green") note(result.status, ctx, result.status === "done" ? undefined : result.message);
+		if (result.status === "done") {
+			work = undefined;
+			return ctx.ui.notify(result.message, "info");
+		}
+		if (result.status === "blocked") return ctx.ui.notify(result.message, "warning");
+		if (result.status === "failed" && tries >= MAX_TRIES) return ctx.ui.notify(`Tiny stopped here. Tell the model what to do, or run /skill:tiny-tdd to go on.\n${result.message}`, "warning");
+		if (result.status === "green") ctx.ui.notify(result.message, "info");
+		if (!ctx.isIdle()) return;
+		if (result.status === "failed") {
+			tries++;
+			ctx.ui.notify(`This stage is not done yet. Try ${tries} of ${MAX_TRIES} to fix it.`, "info");
+		} else tries = 0;
+		if (overTarget(ctx)) return refresh(ctx, result.status === "failed" ? result.message : "");
+		pi.sendUserMessage(result.status === "green" ? result.brief : `This stage is not done. Fix it, then stop.\n\n${result.message}`);
+	}
+
 	/** Continue in a session with an empty context. `goal` is what the next session is for. */
 	function handOff(goal: string, next: Omit<Pending, "previous">, needsNotes: boolean, ctx: ExtensionContext) {
 		shared.pending = { ...next, previous: ctx.sessionManager.getSessionFile() ?? "(ephemeral)" };
@@ -483,6 +518,17 @@ export default function (pi: ExtensionAPI) {
 				return await finishRetro(work.retro, ctx);
 			} catch (error) {
 				return ctx.ui.notify(`Retro failed. ${(error as Error).message}`, "error");
+			}
+		}
+		if (work?.skill === "tdd") {
+			if (event.aborted) return ctx.ui.notify("Paused. Say what to change, or run /skill:tiny-tdd to go on.", "info");
+			try {
+				return await checkTdd(ctx);
+			} catch (error) {
+				try {
+					ctx.ui.notify(`Could not check the test. ${(error as Error).message}`, "error");
+				} catch {}
+				return;
 			}
 		}
 		if (work?.change) {
