@@ -12,6 +12,7 @@ import { debrief } from "../src/findings.mjs";
 import { runSession } from "../src/harness.mjs";
 import { loop } from "../src/loop.mjs";
 import { listModels, localModels, searchModels } from "../src/models.mjs";
+import { publish } from "../src/publish.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
 import { checkSpec, initOpenspec, startSpec } from "../src/spec-step.mjs";
@@ -71,6 +72,10 @@ const HELP = `tiny: a development loop for local models
 
   tiny council "task" [--doc]       several attempts, one judged result
   tiny debrief ["intent"] [--base ref]       attack your current changes
+  tiny publish [skill...]         copy skills into this project, to edit and commit. Without names, lists them
+      --all                       every skill
+      --to .agents|.pi|.claude|.opencode   whose skills folder (default .agents, which pi and opencode both read)
+      --force                     replace your edits with Tiny's version
   tiny install-opencode           add the /tiny command and skills to opencode
 `;
 
@@ -83,7 +88,7 @@ const { values: flags, positionals } = parseArgs({
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
 		"planner-window": { type: "string" }, "workhorse-window": { type: "string" },
-		spec: { type: "string" }, change: { type: "string" }, chain: { type: "boolean" }, "pause-after": { type: "string" }, force: { type: "boolean" }, answer: { type: "string" },
+		spec: { type: "string" }, change: { type: "string" }, chain: { type: "boolean" }, "pause-after": { type: "string" }, force: { type: "boolean" }, all: { type: "boolean" }, to: { type: "string", multiple: true }, answer: { type: "string" },
 	},
 });
 const [command, ...rest] = positionals;
@@ -376,6 +381,7 @@ const COMMANDS = {
 		}
 		if (bad) process.exitCode = 1;
 	},
+	publish: () => console.log(publish(repoRoot(), rest, { all: flags.all, to: flags.to, force: flags.force })),
 	"install-opencode"() {
 		const target = path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "opencode");
 		const links = [["opencode/commands/tiny.md", "commands/tiny.md"], ...fs.readdirSync(path.join(ROOT, "skills")).map((s) => [`skills/${s}`, `skills/${s}`])];

@@ -573,13 +573,14 @@ export default function (pi: ExtensionAPI) {
 			if (choice === undefined) break;
 			if (choice === "Skip") continue;
 			const to = choice === here ? copy! : choice === own ? ownSkill(p.file, agentDir) : p.file;
-			const text = fs.readFileSync(fs.existsSync(to) ? to : p.file, "utf8");
+			const exists = fs.existsSync(to);
+			const text = fs.readFileSync(exists ? to : p.file, "utf8");
 			if (p.find && text.split(p.find).length !== 2) {
 				ctx.ui.notify(`Proposal ${i + 1} no longer fits ${to}, so it was skipped.`, "warning");
 				continue;
 			}
 			fs.mkdirSync(path.dirname(to), { recursive: true });
-			fs.writeFileSync(to, choice === here ? withoutFrontmatter(edit(text, p)) : edit(text, p));
+			fs.writeFileSync(to, choice === here && !exists ? withoutFrontmatter(edit(text, p)) : edit(text, p));
 			applied.push(to);
 		}
 		ctx.ui.notify(applied.length ? `Applied ${applied.length} of ${good.length} to ${[...new Set(applied)].join(", ")}` : "No proposal was applied.", "info");
@@ -1357,6 +1358,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		// pi leaves out the skills of a project that the user does not trust, and so does Tiny. See projectCopy.
+		if (ctx.isProjectTrusted()) delete process.env.TINY_UNTRUSTED;
+		else process.env.TINY_UNTRUSTED = "1";
 		warned = false;
 		watch(ctx);
 	});

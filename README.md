@@ -109,7 +109,7 @@ Each skill also works alone in your open session, for example `/skill:tiny-plan`
 `/skill:tiny-retro` learns from how the last skills went, and turns each lesson into a small edit to one of them, whether the skill is one of Tiny's or not. It reads this session and the ones that handed off to it, or your last session if this one used no skill. Add a name to look at one skill: `/skill:tiny-retro tiny-plan`. It proposes at most 3 edits, each backed by an exact quote from the sessions, which Tiny checks. You then choose for each:
 
 - apply it to the skill's file. For a skill inside an installed package, where an update would undo the edit, Tiny edits a copy in your own skills folder, and pi uses that one
-- apply it in this project only, for Tiny's own skills. The edited copy is saved in `.tiny/skills/`
+- apply it in this project only, for Tiny's own skills. The edited copy is saved in `.tiny/skills/`, or in the [published](#make-the-skills-your-own) one if there is one
 - skip it
 
 `/skill:tiny-retro history` does the same over many sessions, starting from those that had the most trouble. It needs the **telemetry** setting (`tiny setup --telemetry on`, off by default). That keeps a copy of each pi session that ran a Tiny skill, together with what Tiny saw: the model used, failed checks, retries, full contexts and what you added along the way. Nothing is sent anywhere by keeping it. The copies are in `~/.tiny/telemetry/`, only you can read them, and they hold whole conversations, code included. Delete the folder to clear them. When you run retro, your planner reads them, so a hosted planner's provider sees them too.
@@ -117,6 +117,24 @@ Each skill also works alone in your open session, for example `/skill:tiny-plan`
 In the background loop, retro looks at the skills used in that run instead, and can also propose project notes.
 
 The names carry the prefix because pi and opencode have no `plugin:skill` namespaces.
+
+## Make the skills your own
+
+`tiny publish` copies skills into your project, where you can edit them and commit them for everyone who works on it:
+
+```sh
+tiny publish                        # list the skills, and which ones this project has
+tiny publish plan review            # copy two of them to .agents/skills/
+tiny publish --all --to .claude     # or .pi, .agents, .opencode
+```
+
+In pi, `/tiny publish plan review` does the same. pi and opencode both read `.agents/skills/`. Claude Code reads `.claude/skills/`. The skills are only the instructions: whoever uses them needs Tiny installed for the checks and the loop.
+
+Tiny uses the published copy in this project, in the open session and in background runs. In pi, a project you have not trusted gets the packaged skills instead. Retro edits the published copy too, so its lessons can be reviewed and committed like code. A private edit in `.tiny/skills/` comes before it, and publishing that skill moves the edit into the published copy. If you publish to several folders, Tiny uses the first of `.pi`, `.agents`, `.claude` and `.opencode`.
+
+After an update of Tiny, run `tiny publish` to see what is newer, and publish those skills again. Files you have not edited are updated. Yours are kept, with a command to compare them, unless you add `--force`. Commit the small `.published.json` in each skill too, since that is how Tiny tells the two apart.
+
+pi warns at startup that a published skill hides the one in the package. That is expected, and one reason to publish only those you want to change.
 
 ## Spec framework
 

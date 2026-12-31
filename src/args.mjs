@@ -7,6 +7,7 @@ export function words(text) {
 }
 
 const RUN_ID = /^\d{6,}(-[\w-]*)?$/;
+const SKILL = /^(tiny|(tiny-)?(archive|council|critique|debrief|handoff|implement|plan|retro|review|setup|ship|spec|tdd))$/;
 /** Commands of `tiny`, and what their arguments look like. Anything else that starts with these words is a goal. */
 const COMMANDS = {
 	status: (a) => !a.length || (a.length === 1 && RUN_ID.test(a[0])),
@@ -19,6 +20,7 @@ const COMMANDS = {
 	models: (a) => a.length < 2,
 	diff: (a) => !a.length,
 	setup: (a) => !a.length || a[0].startsWith("--"),
+	publish: (a) => a.every((w, i) => w.startsWith("--") || a[i - 1] === "--to" || SKILL.test(w)),
 };
 /** Options of `tiny run` that only a background run has. */
 const BACKGROUND_ONLY = ["--chain", "--council", "--debrief", "--pause-after"];
