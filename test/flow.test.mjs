@@ -2,9 +2,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { parseTiny } from "../src/args.mjs";
+import { choices } from "../src/ask.mjs";
 import { hasPi, openspecChange, ROOT, rpc, world } from "./helpers.mjs";
 
 const SETUP = ["setup", "--planner", "stub/stub@65536@high", "--workhorse", "stub/stub@65536@low", "--target", "60%", "--approval", "manual"];
@@ -209,6 +212,40 @@ test("pi: a step falls back when the server does not have its model, before it s
 		await pi.until(/No other model of your workhorse is available/);
 		assert.equal(w.stub.calls.filter((c) => c.model === "gone-too").length, 1);
 	}
+});
+
+test("a list of choices also takes typed text", { skip: !hasPi }, async () => {
+	const pi = path.dirname(fs.realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim()));
+	const tui = await import(pathToFileURL(createRequire(path.join(pi, "x.js")).resolve("@earendil-works/pi-tui")).href);
+	const open = (...keys) => {
+		const got = [];
+		const theme = { fg: (_color, text) => text, bold: (text) => text };
+		const list = choices(tui, { title: "Ready?", options: ["Good", "Pause"], hint: "Type what to change" }, { requestRender() {}, terminal: { rows: 40, columns: 80 } }, theme, (x) => got.push(x));
+		list.focused = true;
+		for (const key of keys) list.handleInput(key);
+		return { got, screen: list.render(60) };
+	};
+	const [UP, DOWN, ENTER, ESC] = ["\x1b[A", "\x1b[B", "\r", "\x1b"];
+	assert.deepEqual(open(ENTER).got, [{ choice: "Good" }]);
+	assert.deepEqual(open(DOWN, DOWN, UP, ENTER).got, [{ choice: "Pause" }]);
+	assert.deepEqual(open(..."just keep it", ENTER).got, [{ text: "just keep it" }], "typing needs no choice first, also with j and k");
+	assert.deepEqual(open(DOWN, DOWN, ENTER, " ", ENTER).got, [], "nothing typed is no answer");
+	assert.deepEqual(open("x", ESC).got, [], "Esc clears the text first");
+	assert.deepEqual(open("x", ESC, ESC).got, [undefined]);
+	const { screen } = open(..."a long wish that does not fit on one line of this small screen at all");
+	assert.ok(screen.every((line) => tui.visibleWidth(line) <= 60), screen.join("\n"));
+	assert.match(screen.join("\n"), /→ Type what to change[\s\S]*a long wish/);
+});
+
+test("pi: the user can answer what the reviewer asks", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	const w = await world(t, { git: false, stub: { critic: [{ problems: [], question: "Which alphabet?" }] } });
+	bigWindow(w);
+	await w.tiny(...SETUP);
+	start(w);
+	const pi = rpc(t, w, user([/^The plan is ready/, /^Have an agent review it$/], [/^The reviewer asks: Which alphabet\?/, /^Answer the question$/], [/^Which alphabet\?$/, "ASCII only"], [/^The plan is ready/, /Pause/]));
+	pi.send("/tiny add slugify");
+	await pi.until(/^Paused\. \/tiny goes on/);
+	assert.ok(w.stub.calls.some((c) => c.prompt.includes("A reviewer asked: Which alphabet?\nThe user answered: ASCII only")));
 });
 
 const PROBLEM = (title) => ({ problems: [{ title, file: ".tiny/plan.md", why: "the goal says so", fix: "add it" }], question: "" });
