@@ -117,7 +117,7 @@ export function startStub({ asks = false, weak = false, lone = false, gone = [],
 			const prompt = textOf(messages[lastUser] ?? {});
 			const toolResults = messages.slice(lastUser + 1).filter((m) => m.role === "tool").length;
 			const step = tools?.length ? decide(prompt, toolResults, model) : null;
-			calls.push({ prompt, model, effort: reasoning_effort, tools: tools?.length ?? 0, toolResults, ran: step?.run });
+			calls.push({ prompt, system: messages.filter((m) => ["system", "developer"].includes(m.role)).map(textOf).join("\n"), model, effort: reasoning_effort, tools: tools?.length ?? 0, toolResults, ran: step?.run });
 			const delta = step
 				? { role: "assistant", tool_calls: [{ index: 0, id: `call_${calls.length}`, type: "function", function: { name: "bash", arguments: JSON.stringify({ command: step.run, description: "stub" }) } }] }
 				: { role: "assistant", content: prompt.startsWith("## Conversation History") ? HANDOFF : "Finished." };

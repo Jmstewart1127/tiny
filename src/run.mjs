@@ -4,6 +4,7 @@ import path from "node:path";
 import { detectTest, loadConfig, models } from "./config.mjs";
 import { listFiles } from "./files.mjs";
 import { compactSession, runSession } from "./harness.mjs";
+import { projectCopy, withoutFrontmatter } from "./skill-retro.mjs";
 import { git, HOME, read, readJson, ROOT, shell, Stop, tail, tryGit, write } from "./util.mjs";
 
 export const NOTES_LIMIT = 6000;
@@ -17,13 +18,12 @@ export function repoRoot(cwd = process.cwd()) {
 	return tryGit(cwd, "rev-parse", "--show-toplevel") ?? path.dirname(common);
 }
 
-/** Skill text without frontmatter. "plan" is skills/tiny-plan, prefixed because pi has no namespaces. An approved project copy replaces the packaged one. */
+/** Skill text without frontmatter. "plan" is skills/tiny-plan, prefixed because pi has no namespaces. A copy that the project has of its own replaces the packaged one. */
 export function skillText(repo, name) {
-	const override = path.join(repo, ".tiny", "skills", `${name}.md`);
 	const packaged = path.join(ROOT, "skills", name.includes("/") ? `tiny-${name}.md` : `tiny-${name}/SKILL.md`);
-	const text = read(override) || read(packaged);
+	const text = read(projectCopy(repo, `tiny-${name}`)) || read(packaged);
 	if (!text) throw new Stop(`Unknown skill: ${name}`);
-	return text.replace(/^---\n[\s\S]*?\n---\n+/, "");
+	return withoutFrontmatter(text);
 }
 
 /** One run: its state, its event log, and a git worktree that belongs only to it. */

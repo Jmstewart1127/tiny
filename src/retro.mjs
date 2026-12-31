@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NOTES_LIMIT, skillText } from "./run.mjs";
+import { frontmatter, projectCopy } from "./skill-retro.mjs";
 import { read, readJson, ROOT, Stop, tail, write } from "./util.mjs";
 
 const SKILLS = fs.readdirSync(path.join(ROOT, "skills"), { recursive: true })
@@ -19,7 +20,9 @@ function target(repo, name) {
 	if (name === "notes") return { file: path.join(repo, ".tiny", "notes.md"), text: read(path.join(repo, ".tiny", "notes.md")) };
 	const skill = /^skill:(.+)$/.exec(name ?? "")?.[1];
 	if (!SKILLS.includes(skill)) return undefined;
-	return { file: path.join(repo, ".tiny", "skills", `${skill}.md`), text: skillText(repo, skill) };
+	const file = projectCopy(repo, `tiny-${skill}`);
+	// A published copy is a whole skill, so an edit must keep its frontmatter.
+	return { file, text: skillText(repo, skill), front: frontmatter(read(file)) };
 }
 
 /** Returns the new file text, or an error that says why the edit does not fit. */
@@ -36,7 +39,7 @@ export function applyProposal(repo, p) {
 	if (p.target === "notes" && next.length > NOTES_LIMIT) {
 		return { error: `Notes would exceed ${NOTES_LIMIT} characters. Replace or shorten something instead.` };
 	}
-	return { file: t.file, text: next };
+	return { file: t.file, text: (t.front ?? "") + next };
 }
 
 export function checkRetro(repo, text, events) {

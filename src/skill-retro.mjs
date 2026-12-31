@@ -13,6 +13,7 @@ const MAX_PROPOSALS = 3;
 
 const textOf = (content) => (typeof content === "string" ? content : (content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n"));
 const flat = (text) => text.replace(/\s+/g, " ").trim();
+export const frontmatter = (text) => /^---\n[\s\S]*?\n---\n+/.exec(text)?.[0] ?? "";
 export const withoutFrontmatter = (text) => text.replace(/^---\n[\s\S]*?\n---\n+/, "");
 
 /** The top of the repository, or the folder itself outside one. */
@@ -23,8 +24,22 @@ export function projectRoot(cwd) {
 	}
 }
 
-/** Where this project keeps its own version of a Tiny skill. "tiny-spec/openspec" is spec/openspec.md. */
-export const projectCopy = (root, name) => (name.startsWith("tiny-") ? path.join(root, ".tiny", "skills", `${name.slice(5)}.md`) : undefined);
+/** Where a project may have published skills, in the order they are looked for. pi reads the first two, in this order. */
+export const PUBLISHED_IN = [".pi/skills", ".agents/skills", ".claude/skills", ".opencode/skills"];
+
+/** One person's edit of a skill in this project, which is not committed. "tiny-spec/openspec" is spec/openspec.md. */
+export const projectOverride = (root, name) => (name.startsWith("tiny-") ? path.join(root, ".tiny", "skills", `${name.slice(5)}.md`) : undefined);
+
+/**
+ * Where this project keeps its own version of a Tiny skill: an edit in .tiny/, or else a published copy. If there is neither, where an edit would go.
+ * Published copies come with the repository, so they do not count in a project that the user does not trust in pi. The extension sets TINY_UNTRUSTED, and every tiny command that pi starts inherits it.
+ */
+export function projectCopy(root, name) {
+	const override = projectOverride(root, name);
+	if (!override || fs.existsSync(override) || process.env.TINY_UNTRUSTED) return override;
+	const file = name.includes("/") ? `${name}.md` : `${name}/SKILL.md`;
+	return PUBLISHED_IN.map((dir) => path.join(root, dir, file)).find((f) => fs.existsSync(f)) ?? override;
+}
 
 /** Every use of a skill in a session, oldest first: { name, file, index }. */
 function uses(entries, cwd) {
