@@ -19,6 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseTiny } from "../src/args.mjs";
+import { choices } from "../src/ask.mjs";
 import { chain, edit, fit, isManaged, ownSkill, projectCopy, projectRoot, readProposals, readSession, sessionsIn, transcript, usedSkills, withoutFrontmatter } from "../src/skill-retro.mjs";
 import { records, save, trouble } from "../src/telemetry.mjs";
 import { targetTokens } from "../src/target.mjs";
@@ -991,7 +992,7 @@ export default function (pi: ExtensionAPI) {
 				title = problem;
 			}
 		}
-		return approve(next, ctx, title, problems);
+		return approve(next, ctx, title, problems, question);
 	}
 
 	/** Send the plan or spec back to the model that writes it. False if that model is not available. */
@@ -1023,8 +1024,19 @@ export default function (pi: ExtensionAPI) {
 		else await build({ ...flow, stage: "implement" }, ctx);
 	}
 
-	/** Show a finished plan or spec, and let the user decide. `found` is what a reviewer said about it. */
-	async function approve(flow: Flow, ctx: ExtensionContext, problem = "", found: string[] = []) {
+	/** Let the user pick an option, or type an answer of their own. Only the terminal can show both at once: elsewhere, `other` is an option that asks for the text. */
+	async function pickOrType(title: string, options: string[], other: { option: string; at: number; hint: string; ask: string }, ctx: ExtensionContext): Promise<{ choice?: string; text?: string }> {
+		if (ctx.mode === "tui") {
+			// Loaded here, since only pi can provide it.
+			const tui = await import("@earendil-works/pi-tui");
+			return (await ctx.ui.custom<{ choice?: string; text?: string } | undefined>((screen, theme, _keys, done) => choices(tui, { title, options, hint: other.hint }, screen, theme, done), { blocked: { kind: "question", message: title } })) ?? {};
+		}
+		const choice = await ctx.ui.select(title, options.toSpliced(other.at, 0, other.option));
+		return choice === other.option ? { text: (await ctx.ui.input(other.ask, "in your own words"))?.trim() ?? "" } : { choice };
+	}
+
+	/** Show a finished plan or spec, and let the user decide. `found` is what a reviewer said about it, and `question` what it asked. */
+	async function approve(flow: Flow, ctx: ExtensionContext, problem = "", found: string[] = [], question = "") {
 		escaped = false;
 		saveFlow(ctx.cwd, flow);
 		const { stage } = flow;
@@ -1032,21 +1044,21 @@ export default function (pi: ExtensionAPI) {
 		if (!flow.critiques) show(flow, ctx);
 		const good = stage === "plan" ? "Good. Write the spec" : "Good. Start building";
 		const fix = "Fix what the reviewer found";
-		const wish = "Ask for a change";
+		const other = { option: question ? "Answer the question" : "Ask for a change", at: found.length ? 2 : 1, hint: question ? "Type your answer" : "Type what to change", ask: question || "What should change?" };
 		const edit = "Read or edit it here";
 		const review = `Have an agent review it${flow.critiques ? " again" : ""}`;
-		const options = [...(found.length ? [fix] : []), good, wish, edit, review, "Pause here"];
+		const options = [...(found.length ? [fix] : []), good, edit, review, "Pause here"];
 		for (;;) {
 			ctx.ui.setStatus("tiny", `Tiny: ${stage}, waiting for you`);
-			const choice = await ctx.ui.select(`${problem && `${problem}\n\n`}The ${stage} is ready. What now?`, options);
+			const { choice, text } = await pickOrType(`${problem && `${problem}\n\n`}The ${stage} is ready. What now?`, options, other, ctx);
 			problem = "";
 			// What the user decides starts the count of reviews again.
 			const again = { ...flow, critiques: undefined };
 			if (choice === fix) {
 				if (await change(again, found, ctx)) return;
-			} else if (choice === wish) {
-				const text = (await ctx.ui.input("What should change?", "in your own words"))?.trim();
-				if (text && (await change(again, text, ctx))) return;
+			} else if (text !== undefined) {
+				// The model that writes the plan has not seen the reviewer's question.
+				if (text && (await change(again, question ? `A reviewer asked: ${question}\nThe user answered: ${text}` : text, ctx))) return;
 			} else if (choice === edit) {
 				await editFile(filesOf(flow, ctx), ctx);
 				show(flow, ctx);

@@ -63,7 +63,7 @@ It goes on until it is done. It stops only when it cannot: the model has a quest
 
 The reviewer of the plan and the spec works in a new session, so it does not share the assumptions of the one that wrote it. After two reviews Tiny goes on, and shows what is left at the end. It uses the role of the `review` [phase](#effort). `/skill:tiny-critique` runs one by itself.
 
-**To approve each stage yourself**, use `tiny setup --approval manual`, or **Approval** in the wizard. Then Tiny asks you after the plan and after the spec: go on, ask for a change, edit it right there, or have an agent review it first. It also asks which branch to use, whether to go on when your tests already fail, and before it pushes. At a handoff you can edit the prompt.
+**To approve each stage yourself**, use `tiny setup --approval manual`, or **Approval** in the wizard. Then Tiny asks you after the plan and after the spec: go on, edit it right there, or have an agent review it first. To ask for a change, just start typing it at that prompt. It also asks which branch to use, whether to go on when your tests already fail, and before it pushes. At a handoff you can edit the prompt.
 
 The session switches to the model of each step, and the bottom line shows where it is, such as `Tiny: implement 3/8`. A question from the model opens a dialog. Press Esc to pause, and type to correct the model. `/tiny` goes on, also in a new session or after a restart. `/tiny --change <name>` starts from an OpenSpec change that you already have.
 
