@@ -149,4 +149,8 @@ export function ownSkill(file, agentDir) {
 }
 
 /** True for a file that the next `pi update` would overwrite. */
-export const isManaged = (file) => /\/node_modules\/|\/\.pi\/agent\/git\/|\/plugins\/cache\//.test(fs.realpathSync(file));
+export function isManaged(file) {
+	const real = fs.realpathSync(file);
+	const agent = process.env.PI_CODING_AGENT_DIR;
+	return /\/node_modules\/|\/\.pi\/(agent\/)?git\/|\/plugins\/cache\//.test(real) || (!!agent && fs.existsSync(agent) && real.startsWith(path.join(fs.realpathSync(agent), "git") + path.sep));
+}

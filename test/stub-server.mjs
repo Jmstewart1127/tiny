@@ -12,7 +12,9 @@ const file = (name, body) => `mkdir -p "$(dirname ${name})" && cat > ${name} <<'
 const TEST = `import test from "node:test";\nimport assert from "node:assert";\nimport { slugify } from "./index.mjs";\ntest("slugify", () => assert.equal(slugify("A b"), "a-b"));`;
 
 /** An OpenAI-compatible server that plays a small model with typical mistakes. */
-export function startStub({ asks = false, weak = false, lone = false } = {}) {
+const HANDOFF = "## Context\nFORWARDED-FACT\n\n## Task\nWrite slugify";
+
+export function startStub({ asks = false, weak = false, lone = false, gone = [], critic = [], listed = ["stub"] } = {}) {
 	const calls = [];
 	const seen = {};
 	const once = (key) => !seen[key] && (seen[key] = true);
@@ -23,7 +25,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 		const prompt = raw.replace(/^<skill [^>]*>\nReferences [^\n]*\n+/, "");
 		const is = (heading) => prompt.trimStart().startsWith(`# ${heading}\n`);
 		if (prompt.startsWith("WHERE-IS-TINY")) return toolResults ? null : { run: "command -v tiny > where.txt; tiny --help > help.txt" };
-		if (is("Handoff")) return toolResults ? null : { run: file(".tiny/handoff.md", "## Goal\nslugify\n## Done\n- nothing\n## State\nFORWARDED-FACT\n## Next\n1. Write slugify\n## Learned\n- none") };
+		if (is("Handoff")) return toolResults ? null : { run: file(".tiny/handoff.md", HANDOFF) };
 		if (is("Frame the council")) return toolResults ? null : { run: file(".tiny/rubric.md", "- small\n- tested\n- handles empty input") };
 		if (is("Council candidate")) {
 			if (toolResults || (lone && !prompt.includes("Make the smallest change"))) return null;
@@ -35,6 +37,12 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 		if (is("Judge the council")) return toolResults ? null : { run: file(".tiny/judge.json", JSON.stringify({ scores: { A: [5, 4, 3], B: [3, 3, 3] }, base: "A", why: "simpler", grafts: [{ from: "B", what: "a comment" }] })) };
 		if (is("Graft")) return toolResults ? null : { run: prompt.includes(".tiny/candidate.md`.") ? "echo '\n<!-- grafted -->' >> .tiny/candidate.md" : "echo '// grafted' >> index.mjs" };
 		if (is("Plan")) return toolResults ? null : { run: file(".tiny/plan.md", once("plan") ? "I will add slugify." : PLAN) };
+		if (prompt.startsWith("The plan step is not done")) return toolResults ? null : { run: file(".tiny/plan.md", PLAN) };
+		if (is("Critique")) return toolResults ? null : { run: file(".tiny/critique.json", JSON.stringify(critic.shift() ?? { problems: [], question: "" })) };
+		if (prompt.startsWith("A reviewer found problems in the plan")) return toolResults ? null : { run: file(".tiny/plan.md", `${PLAN}\nFIXED: ${prompt.split("\n")[2]}`) };
+		if (prompt.startsWith("A reviewer found problems in the spec")) return toolResults ? null : { run: prompt.includes("openspec/") ? "for f in openspec/changes/*/design.md; do echo '- a tab: a dash' >> $f; done" : "echo '- a tab: a dash' >> .tiny/spec.md" };
+		if (prompt.startsWith("The user wants a change to the plan")) return toolResults ? null : { run: file(".tiny/plan.md", `${PLAN}\nWISH: ${prompt.split("\n")[2]}`) };
+		if (prompt.startsWith("The answer to your question")) return toolResults ? null : { run: `${file("titles.mjs", `// ${prompt.split("\n")[0]}`)}\n${file("titles.test.mjs", 'import "./titles.mjs";')}` };
 		if (is("Spec")) return toolResults ? null : { run: `${file(".tiny/spec.md", "## Behavior\n1. slugify lowercases\n## Interfaces\nslugify(s)\n## Edge cases\n- empty: empty")}\n${file(".tiny/tasks/01-slugify.md", TASK)}` };
 		if (is("Write one OpenSpec artifact")) {
 			if (toolResults) return null;
@@ -54,7 +62,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			return { run: `${file("titles.mjs", "export const title = (s) => s.toUpperCase();")}\n${file("titles.test.mjs", 'import test from "node:test";\nimport "./titles.mjs";\ntest("titles", () => {});')}` };
 		}
 		if (weak && is("Implement") && model !== "wise") return null;
-		if (prompt.trimStart().startsWith("Your conversation was compacted")) {
+		if (/^(Your conversation was compacted|The last model stopped with an error)/.test(prompt.trimStart())) {
 			return toolResults ? null : { run: `${file("index.mjs", 'export const slugify = (s) => s.toLowerCase().replaceAll(" ", "-");')}\n${file("index.test.mjs", TEST)}` };
 		}
 		if (is("Implement")) {
@@ -96,9 +104,14 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			if (!req.url.includes("chat/completions")) {
 				res.setHeader("content-type", "application/json");
 				if (req.url === "/props") return res.end('{"default_generation_settings":{"n_ctx":24576}}');
-				return res.end('{"object":"list","data":[{"id":"stub","object":"model"}]}');
+				return res.end(JSON.stringify({ object: "list", data: listed.map((id) => ({ id, object: "model" })) }));
 			}
 			const { messages, tools, model, reasoning_effort } = JSON.parse(body);
+			if (gone.includes(model)) {
+				calls.push({ prompt: "", model, failed: true });
+				res.writeHead(404, { "content-type": "application/json" });
+				return res.end(`{"error":{"message":"model ${model} not found","code":"model_not_found"}}`);
+			}
 			const textOf = (m) => (typeof m.content === "string" ? m.content : (m.content ?? []).map((c) => c.text ?? "").join("\n"));
 			const lastUser = messages.findLastIndex((m) => m.role === "user");
 			const prompt = textOf(messages[lastUser] ?? {});
@@ -107,7 +120,7 @@ export function startStub({ asks = false, weak = false, lone = false } = {}) {
 			calls.push({ prompt, model, effort: reasoning_effort, tools: tools?.length ?? 0, toolResults, ran: step?.run });
 			const delta = step
 				? { role: "assistant", tool_calls: [{ index: 0, id: `call_${calls.length}`, type: "function", function: { name: "bash", arguments: JSON.stringify({ command: step.run, description: "stub" }) } }] }
-				: { role: "assistant", content: "Finished." };
+				: { role: "assistant", content: prompt.startsWith("## Conversation History") ? HANDOFF : "Finished." };
 			const total = step?.tokens ?? 1000;
 			const base = { id: "x", object: "chat.completion.chunk", created: 1, model: "stub" };
 			res.writeHead(200, { "content-type": "text/event-stream" });

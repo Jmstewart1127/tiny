@@ -41,20 +41,27 @@ export async function wizard(ui, tiny) {
 		}
 	};
 
-	ui.status("reading your settings and checking your model servers");
-	const settings = { all: JSON.parse(await tiny("setup", "--json")) };
-	// Outside a repository there is only one scope.
-	settings.project = await tiny("setup", "--json", "--project").then(JSON.parse, () => undefined);
+	ui.status("reading your settings");
+	const [all, project] = await Promise.all([
+		tiny("setup", "--json").then(JSON.parse),
+		// Outside a repository there is only one scope.
+		tiny("setup", "--json", "--project").then(JSON.parse, () => undefined),
+	]);
+	const settings = { all, project };
 	let scope = settings.project?.exists ? "project" : "all";
 	const edits = {};
 	const now = () => ({ ...settings[scope].values, ...edits });
 	const { harness } = now();
-	const local = JSON.parse(await tiny("models", "--json", "--harness", harness));
+	// A server that is down takes seconds to give up on, and only choosing a model needs the answer.
+	const servers = tiny("models", "--json", "--harness", harness).then(JSON.parse);
+	servers.catch(() => {});
 	ui.status();
 	const up = (m) => m.state === "up" && !m.unlisted;
 	const state = (m) => (m.state === "up" && m.unlisted ? "server is up, but does not list this model" : m.state);
 
 	async function pickModel(title, role, taken) {
+		ui.status("checking your model servers");
+		const local = await servers.finally(() => ui.status());
 		const current = now()[role]?.[0]?.model;
 		const found = local.filter((m) => !taken.includes(m.model));
 		// Stable sort: servers that are up first, then the largest for the planner.
@@ -161,6 +168,7 @@ export async function wizard(ui, tiny) {
 		target: ["Context target", () => (typeof now().target === "number" ? `${now().target} tokens` : `${now().target ?? "85%"} of each window`), pickTarget],
 		action: ["At the target", () => now().action, () => choose("When a session reaches its target", [["handoff  (continue in a fresh session, best for smaller models)", "handoff"], ["compact  (shrink the same session)", "compact"]], now().action)],
 		spec: ["Specs", () => now().spec, () => choose("Where do specs live?", [["tiny  (temporary files)", "tiny"], ["openspec  (kept in the repository, needs the openspec command)", "openspec"]], now().spec)],
+		approval: ["Approval", () => now().approval, () => choose("Who approves the work while /tiny runs in the session?", [["agent  (goes on until it is done. A reviewer checks the plan and the spec)", "agent"], ["manual  (asks you after the plan and the spec, about the branch, and before a push)", "manual"]], now().approval)],
 		ship: ["Shipping", () => now().ship, () => pickShip()],
 		telemetry: ["Telemetry", () => (now().telemetry ? "on" : "off"), () => choose("Telemetry: keep a copy of each session that runs a Tiny skill, for /skill:tiny-retro history?\nThe copies hold the whole conversation, code included. They stay on this computer, in ~/.tiny/telemetry.", [["off", false], ["on", true]], now().telemetry)],
 		gitCli: ["Git CLI", () => now().gitCli.create ?? now().gitCli, pickGitCli],
@@ -219,6 +227,7 @@ export function toArgs(values) {
 	if (values.target !== undefined) args.push(`--target=${values.target ?? "default"}`);
 	if (values.action) args.push(`--when-full=${values.action}`);
 	if (values.spec) args.push(`--spec=${values.spec}`);
+	if (values.approval) args.push(`--approval=${values.approval}`);
 	if (values.ship) args.push(`--ship=${values.ship}`);
 	if (values.telemetry !== undefined) args.push(`--telemetry=${values.telemetry ? "on" : "off"}`);
 	if (values.gitCli) args.push(values.gitCli.create ? `--pr-command=${values.gitCli.create}` : `--git-cli=${values.gitCli}`);

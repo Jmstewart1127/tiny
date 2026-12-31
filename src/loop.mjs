@@ -1,14 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { council } from "./council.mjs";
-import { proves, reviewChange } from "./findings.mjs";
+import { fixText, reviewChange } from "./findings.mjs";
 import { gitCli, installed, openPullRequest } from "./forge.mjs";
 import { retro, showProposals } from "./retro.mjs";
-import { commit, commitMessage, skillText } from "./run.mjs";
+import { applyToProject, commit, commitMessage, skillText } from "./run.mjs";
 import { FRAMEWORKS, missingHeadings } from "./spec.mjs";
 import { git, read, readJson, shell, Stop, tail, tryGit, write } from "./util.mjs";
 
 const PLAN_HEADINGS = ["Goal", "Current code", "Approach", "Rejected", "Risks", "Out of scope"];
+export const planError = (text) => missingHeadings(text, PLAN_HEADINGS, "The plan");
+export function prError(text) {
+	const [title] = text.trim().split("\n");
+	if (!title) return ".tiny/pr.md was not written.";
+	if (/^(#|```)/.test(title) || title.length > 90) return "The first line of .tiny/pr.md must be a plain title under 70 characters.";
+	return missingHeadings(text, ["What", "Testing"], ".tiny/pr.md");
+}
 const framework = (run) => FRAMEWORKS[run.state.spec];
 const specOf = (run, dir) => framework(run).context(run, dir);
 /** The change under review, without the spec files themselves. */
@@ -38,10 +45,9 @@ const PHASES = {
 
 	async plan(run, dir) {
 		const file = path.join(dir, ".tiny", "plan.md");
-		const check = (text) => missingHeadings(text, PLAN_HEADINGS, "The plan");
 		if (run.state.options.council) {
 			const { text } = await council(run, {
-				task: run.state.goal, doc: true, from: run.state.base, docGate: check,
+				task: run.state.goal, doc: true, from: run.state.base, docGate: planError,
 				docRules: `## Rules for the document\n\nIt is a plan. Follow these instructions, but write to \`.tiny/candidate.md\` and not \`.tiny/plan.md\`.\n\n${skillText(run.repo, "plan")}`,
 			});
 			write(file, text);
@@ -50,7 +56,7 @@ const PHASES = {
 		await run.phase({
 			skill: "plan", role: run.config.phases.plan, cwd: dir,
 			brief: (role) => run.block(role, "Goal", run.state.goal),
-			gate: () => check(read(file)),
+			gate: () => planError(read(file)),
 		});
 	},
 
@@ -98,7 +104,7 @@ const PHASES = {
 				if (fs.existsSync(repro)) fs.cpSync(repro, saved, { recursive: true });
 				await implement(run, dir, {
 					title: `Fix review findings (round ${round})`,
-					text: `# Task: Fix these review findings\n\nEach has a command that fails now and must exit 0 when fixed. Fix the code, not the check. Add a regression test for each.\n\n${blockers.map((f) => `## ${f.title}\nFile: ${f.file ?? "unknown"}\nWhy: ${f.why ?? ""}\nTest: \`${f.check}\`\nOutput now:\n${f.output}`).join("\n\n")}`,
+					text: fixText(blockers),
 					checks: blockers.map((f) => f.check),
 					// Put the reviewer's scripts back first, so editing them cannot make a check pass.
 					restore: () => fs.existsSync(saved) && fs.cpSync(saved, repro, { recursive: true }),
@@ -130,13 +136,7 @@ const PHASES = {
 				run.block(role, "Unresolved review findings", (state.minor ?? []).map((f) => `- ${f.title}${f.unproven ? " (not proven)" : ""}: ${f.why ?? ""}`).join("\n") || "none", 0.05),
 				run.block(role, "Diff", diffOf(run, dir), 0.3),
 			].filter(Boolean).join("\n\n"),
-			gate: () => {
-				const text = read(file).trim();
-				if (!text) return ".tiny/pr.md was not written.";
-				const title = text.split("\n")[0];
-				if (/^(#|```)/.test(title) || title.length > 90) return "The first line of .tiny/pr.md must be a plain title under 70 characters.";
-				return missingHeadings(text, ["What", "Testing"], ".tiny/pr.md");
-			},
+			gate: () => prError(read(file)),
 		});
 		git(dir, "reset", "-q", "--hard");
 		git(dir, "clean", "-fdq");
@@ -199,8 +199,9 @@ async function attempt(run, dir, { title, text, checks, restore, task }) {
 	const suite = run.suite(dir);
 	const start = git(dir, "rev-parse", "HEAD");
 	const blocked = path.join(dir, ".tiny", "blocked.md");
-	fs.rmSync(blocked, { force: true });
-	let message;
+	const noChange = path.join(dir, ".tiny", "no-change.md");
+	const message = path.join(dir, ".tiny", "commit.md");
+	for (const file of [blocked, noChange, message]) fs.rmSync(file, { force: true });
 	await run.phase({
 		skill: "implement", role: run.config.phases.implement, cwd: dir,
 		brief: (role) => [
@@ -210,17 +211,21 @@ async function attempt(run, dir, { title, text, checks, restore, task }) {
 		].filter(Boolean).join("\n\n"),
 		gate: async () => {
 			if (read(blocked).trim()) throw new Blocked(`The model says this task is blocked: ${title}\n${tail(read(blocked), 1500).trim()}\nTo answer: tiny resume ${run.id} --answer "..."`);
-			if (!git(dir, "status", "--porcelain") && git(dir, "rev-parse", "HEAD") === start) return "No files were changed.";
+			if (!git(dir, "status", "--porcelain") && git(dir, "rev-parse", "HEAD") === start) {
+				const reason = read(noChange).trim();
+				if (!reason) return "No files were changed. If the project already does what this task asks, write one sentence that says why to .tiny/no-change.md, and stop.";
+				run.log("no change needed", { message: `${title}: ${reason}` });
+			}
 			restore?.();
-			if (run.state.spec === "openspec") framework(run).beforeCommit(run, dir);
+			if (run.state.spec === "openspec") framework(run).beforeCommit(run, dir, undefined, start);
 			for (const command of new Set([...checks, suite].filter(Boolean))) {
 				const { code, output } = await shell(command, dir);
 				if (code !== 0) return `Command failed with exit code ${code}: ${command}\n${tail(output)}`;
 			}
 			try {
-				if (task && run.state.spec === "openspec") framework(run).beforeCommit(run, dir, task);
-				message ??= commitMessage(dir, title);
-				commit(dir, message);
+				if (task && run.state.spec === "openspec") framework(run).beforeCommit(run, dir, task, start);
+				commit(dir, commitMessage(dir, title));
+				fs.rmSync(message, { force: true });
 				if (task && run.state.spec === "tiny") framework(run).beforeCommit(run, dir, task);
 			} catch (error) {
 				// Most often a commit hook, which the model can fix.
@@ -234,6 +239,7 @@ async function attempt(run, dir, { title, text, checks, restore, task }) {
 function publish(run, dir, text) {
 	const { branch, prBase } = run.state;
 	const local = (why) => `Branch ${branch} is ready locally (${why}).`;
+	if (run.state.copy) return applyToProject(run, run.state.groupBase, "HEAD", dir);
 	if (run.config.ship === "branch") return local('"ship" is set to "branch"');
 	if (!tryGit(dir, "remote", "get-url", "origin")) return local("there is no origin remote");
 	git(dir, "push", "-q", "-u", "origin", branch);
@@ -256,12 +262,12 @@ export async function loop(run) {
 	const first = `tiny/${run.id}`;
 	if (!run.state.base) {
 		run.save({
-			base: git(run.repo, "rev-parse", "HEAD"),
-			prBase: tryGit(run.repo, "symbolic-ref", "--short", "HEAD"),
+			base: git(run.source, "rev-parse", "HEAD"),
+			prBase: tryGit(run.source, "symbolic-ref", "--short", "HEAD"),
 			branch: first,
 			spec: options.change ? "openspec" : run.config.spec,
 		});
-		if (git(run.repo, "status", "--porcelain")) {
+		if (git(run.source, "status", "--porcelain")) {
 			run.log("uncommitted changes ignored", { message: `This run starts from your last commit${options.change ? `, plus the change ${options.change}` : ""}.` });
 		}
 	}

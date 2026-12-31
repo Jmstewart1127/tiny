@@ -15,6 +15,7 @@ import { listModels, localModels, searchModels } from "../src/models.mjs";
 import { approve, showProposals } from "../src/retro.mjs";
 import { repoRoot, Run } from "../src/run.mjs";
 import { checkSpec, initOpenspec, startSpec } from "../src/spec-step.mjs";
+import { step } from "../src/step.mjs";
 import { checkTdd, startTdd } from "../src/tdd.mjs";
 import { changeDiff, finishTask, nextTask, ownTask } from "../src/task.mjs";
 import { git, readJson, ROOT, Stop, tryGit, write } from "../src/util.mjs";
@@ -31,6 +32,7 @@ const HELP = `tiny: a development loop for local models
              [--ship draft-pr|branch] [--test "cmd"] [--setup-command "cmd"]
              [--git-cli auto|gh|glab]                opens pull requests. auto goes by the origin remote
              [--pr-command "cmd"] [--pr-state-command "cmd"]   for any other tool, see the README
+             [--approval manual|agent]   /tiny asks you at each stage, or goes on to the end with a reviewer (default)
              [--telemetry on|off]    keep sessions that ran Tiny skills in ~/.tiny/telemetry, for retro
              Repeat a model option to add fallbacks, in order. Add @ for one model's window and effort:
                --planner a/big@65536@high --planner b/small@32768
@@ -39,11 +41,12 @@ const HELP = `tiny: a development loop for local models
   tiny models [search]            list local models, whether they are up, and their real window
   tiny doctor                     check the setup, and ask each model for a reply
 
-  tiny run "goal"                 plan, spec, implement, review, ship, retro
+  tiny run "goal"                 plan, spec, implement, review, ship, retro, without questions, in a separate copy.
+                                  In pi, /tiny "goal" does it in the open session instead
       --council                     several models compete on the plan
       --debrief                   several models attack the change in review
       --change <name>             build an OpenSpec change you already have, instead of planning one
-      --chain                     one draft PR per task group, each based on the one before
+      --chain                     one draft PR per task group, each based on the one before. Needs git
       --pause-after plan|spec     stop there so you can read and edit it, then resume
       --detach                    run in the background
   tiny resume [id] [--detach]     continue a stopped or paused run
@@ -55,7 +58,7 @@ const HELP = `tiny: a development loop for local models
       --check                     check it, and give the next part
       --init                      create the openspec/ folder first
   tiny task [change]              show the next unfinished task, to do by hand in your checkout
-      --done <id>                 run its test and the full suite. If they pass, tick it off and commit it
+      --done <id>                 run its test and the full suite. If they pass, tick it off, and commit it in a git repository
       --own "..."                 a task in your own words instead of one from a list
   tiny tdd ["the bug"]            fix a bug test-first, by hand. Without a bug, goes on with the last one
       --check                     check that the test fails, or later that the fix passes it
@@ -75,7 +78,7 @@ const { values: flags, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		council: { type: "boolean" }, debrief: { type: "boolean" }, detach: { type: "boolean" }, doc: { type: "boolean" },
-		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, telemetry: { type: "string" }, own: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
+		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, approval: { type: "string" }, telemetry: { type: "string" }, own: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
 		planner: { type: "string", multiple: true }, workhorse: { type: "string", multiple: true }, oracle: { type: "string", multiple: true }, "oracle-window": { type: "string" },
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
@@ -130,6 +133,25 @@ function alive(run) {
 }
 const statusOf = (run) => (run.state.status === "running" && !alive(run) ? "crashed" : run.state.status);
 
+async function listOrPick() {
+	if (flags.phase) {
+		// For the pi extension: this phase's models in order, without those whose server is down.
+		// A model that its server does not list goes last. It may still work, since some servers load on demand.
+		const config = loadConfig(repoRoot());
+		const role = config.phases[flags.phase];
+		if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
+		const list = models(config, role).filter((m) => m.harness === "pi");
+		const local = await localModels("pi", list.map((m) => m.model.split("/")[0]));
+		const those = (test) => list.filter((m) => test(local.find((l) => l.model === m.model) ?? {})).map(({ model, effort, target }) => ({ model, effort, target }));
+		const unlisted = those((l) => l.unlisted);
+		return console.log(JSON.stringify({ role, models: [...those((l) => l.state !== "down" && !l.unlisted), ...unlisted], down: those((l) => l.state === "down"), unlisted: unlisted.map((m) => m.model) }));
+	}
+	const harness = flags.harness ?? loadConfig(repoRoot()).harness;
+	if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
+	if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));
+	return listModels(harness, text);
+}
+
 const COMMANDS = {
 	run() {
 		if (!text) throw new Stop('Say what to build: tiny run "add CSV export"');
@@ -145,6 +167,7 @@ const COMMANDS = {
 	debrief() {
 		const repo = repoRoot();
 		const main = tryGit(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") ?? ["main", "master"].find((b) => tryGit(repo, "rev-parse", "--verify", "-q", b));
+		if (!tryGit(repo, "rev-parse", "HEAD")) throw new Stop("A debrief compares with an earlier commit, and there is none here. Use the tiny-debrief skill instead.");
 		const base = flags.base ? git(repo, "rev-parse", `${flags.base}^{commit}`) : (main && tryGit(repo, "merge-base", main, "HEAD")) || git(repo, "rev-parse", "HEAD");
 		return start("debrief", { base });
 	},
@@ -203,6 +226,8 @@ const COMMANDS = {
 		console.log(result.status === "task" ? `${result.brief}\n\nWhen it is finished: tiny task${flags.own ? "" : rest[0] ? ` ${rest[0]}` : ""} --done "${result.id}"` : result.message);
 		if (["failed", "blocked", "choose"].includes(result.status)) process.exitCode = 1;
 	},
+	/** For the pi extension. Prints JSON. */
+	step: async () => console.log(JSON.stringify(await step(...rest))),
 	diff: () => console.log(changeDiff()),
 	proposals: () => showProposals(Run.open(repoRoot(), rest[0])),
 	approve() {
@@ -214,20 +239,9 @@ const COMMANDS = {
 		archive(repoRoot(), rest[0], { force: !!flags.force });
 	},
 	async models() {
-		if (flags.phase) {
-			// For the pi extension: this phase's models in order, without those whose server is down.
-			const config = loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel"));
-			const role = config.phases[flags.phase];
-			if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
-			const list = models(config, role).filter((m) => m.harness === "pi");
-			const down = (await localModels("pi", list.map((m) => m.model.split("/")[0]))).filter((m) => m.state === "down").map((m) => m.model);
-			const pick = (up) => list.filter((m) => up !== down.includes(m.model)).map(({ model, effort }) => ({ model, effort }));
-			return console.log(JSON.stringify({ role, models: pick(true), down: pick(false) }));
-		}
-		const harness = flags.harness ?? loadConfig(tryGit(process.cwd(), "rev-parse", "--show-toplevel")).harness;
-		if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
-		if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));
-		return listModels(harness, text);
+		await listOrPick();
+		// A connection that a silent server never answered would keep this process open for some seconds more.
+		process.stdout.write("", () => process.exit());
 	},
 	setup() {
 		const file = flags.project ? path.join(repoRoot(), ".tiny", "config.json") : USER_CONFIG;
@@ -236,11 +250,11 @@ const COMMANDS = {
 			const c = loadConfig(flags.project ? repoRoot() : undefined);
 			for (const list of Object.values(c.roles)) list.forEach((m, i) => console.log(`${i ? "  then " : `${m.name}: `}${m.model} via ${m.harness}, ${m.window} token window, ${c.context.action} at ${m.target}, ${m.effort ?? "default"} effort`));
 			if (!Object.keys(c.roles).length) console.log("No models are set yet.");
-			console.log(`spec: ${c.spec}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}\ntelemetry: ${c.telemetry ? "on, kept on this computer" : "off"}`);
+			console.log(`spec: ${c.spec}\napproval: ${c.approval}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}\ntelemetry: ${c.telemetry ? "on, kept on this computer" : "off"}`);
 		};
 		if (flags.json) {
 			const c = loadConfig(flags.project ? repoRoot() : undefined);
-			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, ship: c.ship, gitCli: c.gitCli, telemetry: c.telemetry };
+			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, approval: c.approval, ship: c.ship, gitCli: c.gitCli, telemetry: c.telemetry };
 			for (const role of ["planner", "workhorse", "oracle"]) values[role] = values[role]?.map(({ model, window, effort }) => ({ model, window, effort }));
 			return console.log(JSON.stringify({ file, exists: fs.existsSync(file), values }));
 		}
@@ -288,7 +302,7 @@ const COMMANDS = {
 			...(flags["when-full"] && { action: flags["when-full"] }),
 		};
 		const next = merge(old, {
-			...Object.fromEntries(["harness", "spec", "ship", "test"].filter((k) => flags[k] !== undefined).map((k) => [k, flags[k]])),
+			...Object.fromEntries(["harness", "spec", "approval", "ship", "test"].filter((k) => flags[k] !== undefined).map((k) => [k, flags[k]])),
 			...(flags["setup-command"] !== undefined && { setup: flags["setup-command"] }),
 			...(Object.keys(context).length && { context: merge(old.context ?? {}, context) }),
 		});
@@ -315,7 +329,7 @@ const COMMANDS = {
 	},
 	async doctor() {
 		const repo = tryGit(process.cwd(), "rev-parse", "--show-toplevel");
-		const config = loadConfig(repo);
+		const config = loadConfig(repoRoot());
 		let bad = false;
 		const say = (ok, line) => {
 			if (!ok) bad = true;
@@ -363,7 +377,7 @@ const COMMANDS = {
 		if (bad) process.exitCode = 1;
 	},
 	"install-opencode"() {
-		const target = path.join(os.homedir(), ".config", "opencode");
+		const target = path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "opencode");
 		const links = [["opencode/commands/tiny.md", "commands/tiny.md"], ...fs.readdirSync(path.join(ROOT, "skills")).map((s) => [`skills/${s}`, `skills/${s}`])];
 		for (const [from, to] of links) {
 			const dest = path.join(target, to);

@@ -2,15 +2,15 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { detectTest, loadConfig } from "./config.mjs";
+import { detectTest } from "./config.mjs";
 import { Run, skillText } from "./run.mjs";
 import { artifactError, changeDir, changeError, newChangeName, nextArtifact, openspec } from "./spec.mjs";
-import { read, readJson, Stop, tail, tryGit, write } from "./util.mjs";
+import { place as projectPlace } from "./task.mjs";
+import { read, readJson, Stop, tail, write } from "./util.mjs";
 
 function place() {
-	const repo = tryGit(process.cwd(), "rev-parse", "--show-toplevel");
-	const dir = repo ?? process.cwd();
-	return { dir, config: loadConfig(repo), file: path.join(dir, ".tiny", "current-spec.json") };
+	const { dir, config } = projectPlace();
+	return { dir, config, file: path.join(dir, ".tiny", "current-spec.json") };
 }
 
 /** As much of a run as writing one artifact needs. */

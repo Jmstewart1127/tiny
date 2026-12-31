@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { detectTest, loadConfig, models } from "./config.mjs";
+import { listFiles } from "./files.mjs";
 import { compactSession, runSession } from "./harness.mjs";
 import { git, HOME, read, readJson, ROOT, shell, Stop, tail, tryGit, write } from "./util.mjs";
 
@@ -9,9 +10,10 @@ export const NOTES_LIMIT = 6000;
 /** How long a model that did not answer is tried last instead of first. */
 const DOWN_MS = 10 * 60_000;
 
+/** The top of the repository, or the current folder outside one. */
 export function repoRoot(cwd = process.cwd()) {
 	const common = tryGit(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
-	if (!common) throw new Stop("Tiny needs a git repository. Run it from inside one.");
+	if (!common) return cwd;
 	return tryGit(cwd, "rev-parse", "--show-toplevel") ?? path.dirname(common);
 }
 
@@ -37,10 +39,13 @@ export class Run {
 	}
 
 	static create(repo, kind, goal, options = {}, id = Run.newId(goal)) {
-		if (!tryGit(repo, "rev-parse", "HEAD")) throw new Stop("This repository has no commits yet. Make one first.");
-		ignoreTiny(repo);
+		if (tryGit(repo, "rev-parse", "--git-dir")) ignoreTiny(repo);
 		const run = new Run(repo, id);
-		run.save({ id, kind, goal, options, status: "running", phase: "setup", pid: process.pid, started: new Date().toISOString() });
+		// The run needs commits to work from. Without any, it gets a repository of its own, in a copy.
+		const commits = tryGit(repo, "rev-parse", "-q", "--verify", "HEAD");
+		if (!commits && options?.chain) throw new Stop("--chain makes a pull request per part, so it needs a git repository with a commit. Run it without --chain.");
+		const copy = commits ? undefined : copyProject(repo, id);
+		run.save({ copy, id, kind, goal, options, status: "running", phase: "setup", pid: process.pid, started: new Date().toISOString() });
 		return run;
 	}
 
@@ -77,34 +82,44 @@ export class Run {
 		return event;
 	}
 
+	/** The repository that worktrees come from. */
+	get source() {
+		return this.state.copy ?? this.repo;
+	}
+
 	/** Create a worktree of the current HEAD. With `dirty`, include uncommitted work as a commit in it. */
 	async worktree(name, { branch, dirty = false, from = "HEAD" } = {}) {
 		const dir = path.join(HOME, "worktrees", path.basename(this.repo), this.id, name);
-		if (fs.existsSync(dir)) return dir;
+		if (fs.existsSync(dir)) {
+			await this.prepare(dir);
+			return dir;
+		}
 		fs.mkdirSync(path.dirname(dir), { recursive: true });
-		git(this.repo, "worktree", "add", "-q", ...(branch ? ["-b", branch] : ["--detach"]), dir, from);
-		if (dirty) {
+		git(this.source, "worktree", "add", "-q", ...(branch ? ["-b", branch] : ["--detach"]), dir, from);
+		if (dirty && !this.state.copy) {
 			const patch = path.join(this.dir, "uncommitted.patch");
-			const diff = git(this.repo, "diff", "HEAD", "--binary");
-			if (diff) {
-				write(patch, `${diff}\n`);
-				git(dir, "apply", "--index", "--whitespace=nowarn", patch);
-			}
+			if (writePatch(this.repo, patch, "HEAD")) git(dir, "apply", "--index", "--whitespace=nowarn", patch);
 			const untracked = git(this.repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
 			for (const file of untracked) fs.cpSync(path.join(this.repo, file), path.join(dir, file), { recursive: true });
 			commit(dir, "tiny: snapshot of uncommitted work", true);
 		}
 		fs.mkdirSync(path.join(dir, ".tiny"), { recursive: true });
-		if (this.config.setup) {
-			this.log("setup", { message: this.config.setup });
-			const { code, output } = await shell(this.config.setup, dir);
-			if (code !== 0) throw new Stop(`Setup command failed: ${this.config.setup}\n${tail(output)}`);
-		}
+		await this.prepare(dir);
 		return dir;
 	}
 
+	/** Run the setup command, once for each worktree. Again when it changed, or failed the last time. */
+	async prepare(dir) {
+		const { setup } = this.config;
+		if (!setup || this.state.prepared?.[dir] === setup) return;
+		this.log("setup", { message: setup });
+		const { code, output } = await shell(setup, dir);
+		if (code !== 0) throw new Stop(`Setup command failed: ${setup}\n${tail(output)}`);
+		this.save({ prepared: { ...this.state.prepared, [dir]: setup } });
+	}
+
 	dropWorktree(dir) {
-		tryGit(this.repo, "worktree", "remove", "--force", dir);
+		tryGit(this.source, "worktree", "remove", "--force", dir);
 	}
 
 	suite(dir) {
@@ -215,7 +230,7 @@ export class Run {
 			}
 			const handoff = await this.handoff({ role, cwd, result, sessionDir });
 			next = {
-				prompt: `${base}\n\n# Handoff from the previous session\n\nThis work is already under way. Continue from "Next".\n\n${handoff}`,
+				prompt: `${base}\n\n# Handoff from the previous session\n\nThis work is already under way. Continue from "Task".\n\n${handoff}`,
 				session: randomUUID(),
 				resume: false,
 			};
@@ -233,10 +248,10 @@ export class Run {
 			managed: true,
 		});
 		let text = read(file).trim();
-		const good = /^## Next/m.test(text) && /^## State/m.test(text);
+		const good = /^## Context/m.test(text) && /^## Task/m.test(text);
 		if (!good) {
 			// Fall back to facts the script can read, so the work is not lost.
-			text = `## State\nThe previous session ran out of context. Files it changed:\n${git(cwd, "status", "--short") || "(none)"}\n\nIts last message:\n${tail(result.text, 1500) || "(none)"}\n\n## Next\n1. Read those files with \`git diff\`, then continue the task.`;
+			text = `## Context\nThe previous session ran out of context. Files it changed:\n${git(cwd, "status", "--short") || "(none)"}\n\nIts last message:\n${tail(result.text, 1500) || "(none)"}\n\n## Task\nRead those files with \`git diff\`, then continue the task.`;
 		}
 		text = text.slice(0, Math.floor(role.target * 0.1 * 3.5));
 		const count = this.events.filter((e) => e.type === "handoff").length + 1;
@@ -252,11 +267,46 @@ export function commit(dir, message, allowEmpty = false) {
 	git(dir, "commit", "-q", ...(allowEmpty ? ["--allow-empty", "--no-verify"] : []), "-m", message);
 }
 
-/** The message the model left in .tiny/commit.md if it is usable, or the task's title. The file is used once. */
+/** Write the diff between commits, or from one to the working tree, as a patch. False when there is none. */
+export function writePatch(dir, file, ...range) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	// Straight to the file, and without the user's own diff settings: every byte of a patch counts.
+	git(dir, "diff", "--binary", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", `--output=${file}`, ...range);
+	return fs.statSync(file).size > 0;
+}
+
+/** A private repository with a copy of a project that has none, or has no commits. */
+function copyProject(from, id) {
+	const files = tryGit(from, "rev-parse", "--git-dir") ? git(from, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0").filter((f) => f && fs.existsSync(path.join(from, f))) : listFiles(from);
+	if (!files) throw new Stop("A background run works in a copy, and this folder has no git repository and is too big to copy. Start Tiny inside the project's own folder, or use /tiny in pi, which works in place.");
+	const to = path.join(HOME, "copies", id);
+	fs.mkdirSync(to, { recursive: true });
+	for (const file of files) fs.cpSync(path.join(from, file), path.join(to, file), { recursive: true });
+	git(to, "init", "-q", "-b", "main");
+	git(to, "config", "user.name", "Tiny");
+	git(to, "config", "user.email", "tiny@localhost");
+	ignoreTiny(to);
+	commit(to, "Start", true);
+	return to;
+}
+
+/** Bring a finished change from the private copy into the user's folder. Returns what happened. */
+export function applyToProject(run, from, to = "HEAD", dir = run.source) {
+	const patch = path.join(run.dir, `result-${to === "HEAD" ? git(dir, "rev-parse", "--short", "HEAD") : to.slice(0, 7)}.patch`);
+	if (!writePatch(dir, patch, from, to)) return "Nothing was changed.";
+	const apply = (...options) => git(run.repo, "apply", "--whitespace=nowarn", ...options, patch);
+	try {
+		apply("--check");
+	} catch (error) {
+		return `The result does not fit your files as they are now, so nothing was changed. It is in ${patch}\n${error.message}`;
+	}
+	apply();
+	return `Applied to ${run.repo}. The changes are also in ${patch}`;
+}
+
+/** The message the model left in .tiny/commit.md if it is usable, or the task's title. */
 export function commitMessage(dir, title) {
-	const file = path.join(dir, ".tiny", "commit.md");
-	const [subject = "", ...body] = read(file).trim().split("\n");
-	fs.rmSync(file, { force: true });
+	const [subject = "", ...body] = read(path.join(dir, ".tiny", "commit.md")).trim().split("\n");
 	const usable = subject.length >= 10 && subject.length <= 90 && !/^(#|```|[-*] )/.test(subject);
 	// "1.2 Add a thing." is a good heading for a list, but not for a commit.
 	const plain = title.replace(/^[\d.]+\s+/, "").replace(/\.$/, "");
