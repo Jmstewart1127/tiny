@@ -21,7 +21,7 @@ If no task is given below, run `tiny task` and do the one it prints. If it says 
 
 Rules:
 - Never weaken, skip or delete a test to make it pass. Do not edit the task's `Test:` line: Tiny runs the original.
-- If the project already does what the task asks, change nothing. Write one sentence that says why to `.tiny/no-change.md` and stop.
+- If the task needs no change, because the project already does what it asks or it only runs checks, change nothing. Run its `Test:` command, write one sentence that says why to `.tiny/no-change.md`, and stop.
 - Do not commit. Tiny does, once the checks pass, if this is a git repository. Do not push or switch branches.
 - Do not refactor or fix unrelated code.
 - If the same fix fails twice, stop repeating it. Re-read the error and the code, then try a different cause.

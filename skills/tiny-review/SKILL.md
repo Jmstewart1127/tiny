@@ -31,6 +31,7 @@ If no spec is given below, read `openspec/changes/<name>/` (`specs/` and `design
 
 Rules:
 - `check` runs from the project root. It must exit non-zero while the problem exists, and 0 once it is fixed.
+- `.tiny/repro/` starts empty in every review. Scripts from an earlier review are gone, so write a new one if you need it.
 - `blocker` means it breaks the spec or existing behavior, and `check` proves it. Your check will be re-run. A blocker it does not prove is downgraded.
 - `minor` is for everything else worth saying. `check` may be empty.
 - Do not report style or naming.
