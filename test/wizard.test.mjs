@@ -402,3 +402,24 @@ test("pi: tiny-tdd takes a careless model through both stages", { skip: !hasPi, 
 	assert.match(git("log", "-1", "--format=%s", "--name-only").toString(), /Make x two\n\nindex\.mjs\nx\.test\.mjs/);
 	assert.deepEqual([...new Set(w.stub.calls.map((c) => c.effort))], ["low"], "the workhorse does it");
 });
+
+test("wizard: the settings show before a slow model server has answered", async () => {
+	const values = { harness: "pi", planner: [{ model: "a/b", window: 65536 }], workhorse: [{ model: "a/b", window: 65536 }], oracle: [], target: null, action: "handoff", spec: "tiny", approval: "agent", ship: "branch", gitCli: "auto", telemetry: false };
+	let answer;
+	const tiny = async (command) => (command === "models" ? new Promise((resolve) => (answer = resolve)) : JSON.stringify({ exists: true, values }));
+	const seen = [];
+	const ui = {
+		status: (text) => text && seen.push(text),
+		select: async (title, options) => {
+			seen.push(title);
+			if (title.startsWith("Tiny setup") && seen.filter((s) => s.startsWith("Tiny setup")).length === 1) {
+				setTimeout(() => answer("[]"), 50);
+				return options.find((o) => o.startsWith("Planner"));
+			}
+		},
+	};
+	assert.equal(await wizard(ui, tiny), undefined);
+	assert.match(seen[1], /^Tiny setup/);
+	assert.match(seen[2], /checking your model servers/);
+	assert.match(seen[3], /^Planner/);
+});

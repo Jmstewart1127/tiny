@@ -41,20 +41,27 @@ export async function wizard(ui, tiny) {
 		}
 	};
 
-	ui.status("reading your settings and checking your model servers");
-	const settings = { all: JSON.parse(await tiny("setup", "--json")) };
-	// Outside a repository there is only one scope.
-	settings.project = await tiny("setup", "--json", "--project").then(JSON.parse, () => undefined);
+	ui.status("reading your settings");
+	const [all, project] = await Promise.all([
+		tiny("setup", "--json").then(JSON.parse),
+		// Outside a repository there is only one scope.
+		tiny("setup", "--json", "--project").then(JSON.parse, () => undefined),
+	]);
+	const settings = { all, project };
 	let scope = settings.project?.exists ? "project" : "all";
 	const edits = {};
 	const now = () => ({ ...settings[scope].values, ...edits });
 	const { harness } = now();
-	const local = JSON.parse(await tiny("models", "--json", "--harness", harness));
+	// A server that is down takes seconds to give up on, and only choosing a model needs the answer.
+	const servers = tiny("models", "--json", "--harness", harness).then(JSON.parse);
+	servers.catch(() => {});
 	ui.status();
 	const up = (m) => m.state === "up" && !m.unlisted;
 	const state = (m) => (m.state === "up" && m.unlisted ? "server is up, but does not list this model" : m.state);
 
 	async function pickModel(title, role, taken) {
+		ui.status("checking your model servers");
+		const local = await servers.finally(() => ui.status());
 		const current = now()[role]?.[0]?.model;
 		const found = local.filter((m) => !taken.includes(m.model));
 		// Stable sort: servers that are up first, then the largest for the planner.

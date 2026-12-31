@@ -133,6 +133,25 @@ function alive(run) {
 }
 const statusOf = (run) => (run.state.status === "running" && !alive(run) ? "crashed" : run.state.status);
 
+async function listOrPick() {
+	if (flags.phase) {
+		// For the pi extension: this phase's models in order, without those whose server is down.
+		// A model that its server does not list goes last. It may still work, since some servers load on demand.
+		const config = loadConfig(repoRoot());
+		const role = config.phases[flags.phase];
+		if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
+		const list = models(config, role).filter((m) => m.harness === "pi");
+		const local = await localModels("pi", list.map((m) => m.model.split("/")[0]));
+		const those = (test) => list.filter((m) => test(local.find((l) => l.model === m.model) ?? {})).map(({ model, effort, target }) => ({ model, effort, target }));
+		const unlisted = those((l) => l.unlisted);
+		return console.log(JSON.stringify({ role, models: [...those((l) => l.state !== "down" && !l.unlisted), ...unlisted], down: those((l) => l.state === "down"), unlisted: unlisted.map((m) => m.model) }));
+	}
+	const harness = flags.harness ?? loadConfig(repoRoot()).harness;
+	if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
+	if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));
+	return listModels(harness, text);
+}
+
 const COMMANDS = {
 	run() {
 		if (!text) throw new Stop('Say what to build: tiny run "add CSV export"');
@@ -220,22 +239,9 @@ const COMMANDS = {
 		archive(repoRoot(), rest[0], { force: !!flags.force });
 	},
 	async models() {
-		if (flags.phase) {
-			// For the pi extension: this phase's models in order, without those whose server is down.
-			// A model that its server does not list goes last. It may still work, since some servers load on demand.
-			const config = loadConfig(repoRoot());
-			const role = config.phases[flags.phase];
-			if (!role) throw new Stop(`Unknown phase "${flags.phase}".`);
-			const list = models(config, role).filter((m) => m.harness === "pi");
-			const local = await localModels("pi", list.map((m) => m.model.split("/")[0]));
-			const those = (test) => list.filter((m) => test(local.find((l) => l.model === m.model) ?? {})).map(({ model, effort, target }) => ({ model, effort, target }));
-			const unlisted = those((l) => l.unlisted);
-			return console.log(JSON.stringify({ role, models: [...those((l) => l.state !== "down" && !l.unlisted), ...unlisted], down: those((l) => l.state === "down"), unlisted: unlisted.map((m) => m.model) }));
-		}
-		const harness = flags.harness ?? loadConfig(repoRoot()).harness;
-		if (!["pi", "opencode"].includes(harness)) throw new Stop("--harness must be pi or opencode.");
-		if (flags.json) return console.log(JSON.stringify(text ? searchModels(harness, text) : await localModels(harness)));
-		return listModels(harness, text);
+		await listOrPick();
+		// A connection that a silent server never answered would keep this process open for some seconds more.
+		process.stdout.write("", () => process.exit());
 	},
 	setup() {
 		const file = flags.project ? path.join(repoRoot(), ".tiny", "config.json") : USER_CONFIG;
