@@ -14,7 +14,7 @@ const TEST = `import test from "node:test";\nimport assert from "node:assert";\n
 /** An OpenAI-compatible server that plays a small model with typical mistakes. */
 const HANDOFF = "## Context\nFORWARDED-FACT\n\n## Task\nWrite slugify";
 
-export function startStub({ asks = false, weak = false, lone = false, gone = [], listed = ["stub"] } = {}) {
+export function startStub({ asks = false, weak = false, lone = false, gone = [], critic = [], listed = ["stub"] } = {}) {
 	const calls = [];
 	const seen = {};
 	const once = (key) => !seen[key] && (seen[key] = true);
@@ -38,6 +38,9 @@ export function startStub({ asks = false, weak = false, lone = false, gone = [],
 		if (is("Graft")) return toolResults ? null : { run: prompt.includes(".tiny/candidate.md`.") ? "echo '\n<!-- grafted -->' >> .tiny/candidate.md" : "echo '// grafted' >> index.mjs" };
 		if (is("Plan")) return toolResults ? null : { run: file(".tiny/plan.md", once("plan") ? "I will add slugify." : PLAN) };
 		if (prompt.startsWith("The plan step is not done")) return toolResults ? null : { run: file(".tiny/plan.md", PLAN) };
+		if (is("Critique")) return toolResults ? null : { run: file(".tiny/critique.json", JSON.stringify(critic.shift() ?? { problems: [], question: "" })) };
+		if (prompt.startsWith("A reviewer found problems in the plan")) return toolResults ? null : { run: file(".tiny/plan.md", `${PLAN}\nFIXED: ${prompt.split("\n")[2]}`) };
+		if (prompt.startsWith("A reviewer found problems in the spec")) return toolResults ? null : { run: prompt.includes("openspec/") ? "for f in openspec/changes/*/design.md; do echo '- a tab: a dash' >> $f; done" : "echo '- a tab: a dash' >> .tiny/spec.md" };
 		if (prompt.startsWith("The user wants a change to the plan")) return toolResults ? null : { run: file(".tiny/plan.md", `${PLAN}\nWISH: ${prompt.split("\n")[2]}`) };
 		if (prompt.startsWith("The answer to your question")) return toolResults ? null : { run: `${file("titles.mjs", `// ${prompt.split("\n")[0]}`)}\n${file("titles.test.mjs", 'import "./titles.mjs";')}` };
 		if (is("Spec")) return toolResults ? null : { run: `${file(".tiny/spec.md", "## Behavior\n1. slugify lowercases\n## Interfaces\nslugify(s)\n## Edge cases\n- empty: empty")}\n${file(".tiny/tasks/01-slugify.md", TASK)}` };

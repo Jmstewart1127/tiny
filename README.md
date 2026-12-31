@@ -53,11 +53,17 @@ In pi:
 
 Everything happens in your open session, where you can watch it:
 
-1. **Plan**, then it asks you: go on, ask for a change, or edit the plan right there
-2. **Spec**, then it asks again. No code is written before this
-3. **Implement**, one task at a time. Tiny runs the checks after each, and commits it if the project uses git. On the main branch it first offers to create a new one
+1. **Plan**. A reviewer checks it against your goal and the code, and the planner fixes what it finds
+2. **Spec**, reviewed the same way. No code is written before this
+3. **Implement**, one task at a time. Tiny runs the checks after each, and commits it if the project uses git. On the main branch it first creates a new one
 4. **Review**. Tiny runs the check of each problem that the model reports. The proven ones are fixed and reviewed again, at most twice
-5. **Ship**. It shows the pull request text and asks before it pushes anything
+5. **Ship**. With `"ship": "draft-pr"` it pushes the branch and opens a draft pull request. With `"branch"` nothing leaves your computer
+
+It goes on until it is done. It stops only when it cannot: the model has a question that only you can answer, a step still fails after its retries, or no model is available. Press Esc to stop it yourself.
+
+The reviewer of the plan and the spec works in a new session, so it does not share the assumptions of the one that wrote it. After two reviews Tiny goes on, and shows what is left at the end. It uses the role of the `review` [phase](#effort). `/skill:tiny-critique` runs one by itself.
+
+**To approve each stage yourself**, use `tiny setup --approval manual`, or **Approval** in the wizard. Then Tiny asks you after the plan and after the spec: go on, ask for a change, edit it right there, or have an agent review it first. It also asks which branch to use, whether to go on when your tests already fail, and before it pushes. At a handoff you can edit the prompt.
 
 The session switches to the model of each step, and the bottom line shows where it is, such as `Tiny: implement 3/8`. A question from the model opens a dialog. Press Esc to pause, and type to correct the model. `/tiny` goes on, also in a new session or after a restart. `/tiny --change <name>` starts from an OpenSpec change that you already have.
 
@@ -140,7 +146,7 @@ In a chain, a question that blocks a task goes to a council, and the answer is r
 
 ## What each phase must pass
 
-In a background run. In the open session the checks are the same, but you approve the plan, the spec and the push.
+In a background run. In the open session the checks are the same, but the plan and the spec are also reviewed, by an agent or by you.
 
 | Phase | Role | Check |
 |---|---|---|
@@ -222,6 +228,7 @@ In sessions that run no Tiny skill, or with `compact`, it only tells you which c
 - `setup`: runs in each new worktree, for example `npm ci`
 - `test`: the full suite, if detection gets it wrong
 - `telemetry`: `true` keeps pi sessions that ran a Tiny skill, for `/skill:tiny-retro history`
+- `approval`: `agent` lets `/tiny` run to the end, `manual` asks you at each stage. Background runs never ask
 - `ship`: `draft-pr`, or `branch` to keep everything local
 - `gitCli`: what opens pull requests, see below
 - `pi.args`: by default pi runs without other extensions, skills or MCP, to save context. A provider that comes from an extension needs `-e <path>` here

@@ -32,6 +32,7 @@ const HELP = `tiny: a development loop for local models
              [--ship draft-pr|branch] [--test "cmd"] [--setup-command "cmd"]
              [--git-cli auto|gh|glab]                opens pull requests. auto goes by the origin remote
              [--pr-command "cmd"] [--pr-state-command "cmd"]   for any other tool, see the README
+             [--approval manual|agent]   /tiny asks you at each stage, or goes on to the end with a reviewer (default)
              [--telemetry on|off]    keep sessions that ran Tiny skills in ~/.tiny/telemetry, for retro
              Repeat a model option to add fallbacks, in order. Add @ for one model's window and effort:
                --planner a/big@65536@high --planner b/small@32768
@@ -41,7 +42,7 @@ const HELP = `tiny: a development loop for local models
   tiny doctor                     check the setup, and ask each model for a reply
 
   tiny run "goal"                 plan, spec, implement, review, ship, retro, without questions, in a separate copy.
-                                  In pi, /tiny "goal" does it in the open session instead, and asks as it goes
+                                  In pi, /tiny "goal" does it in the open session instead
       --council                     several models compete on the plan
       --debrief                   several models attack the change in review
       --change <name>             build an OpenSpec change you already have, instead of planning one
@@ -77,7 +78,7 @@ const { values: flags, positionals } = parseArgs({
 	allowPositionals: true,
 	options: {
 		council: { type: "boolean" }, debrief: { type: "boolean" }, detach: { type: "boolean" }, doc: { type: "boolean" },
-		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, telemetry: { type: "string" }, own: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
+		project: { type: "boolean" }, json: { type: "boolean" }, phase: { type: "string" }, done: { type: "string" }, check: { type: "boolean" }, init: { type: "boolean" }, approval: { type: "string" }, telemetry: { type: "string" }, own: { type: "boolean" }, help: { type: "boolean", short: "h" }, base: { type: "string" }, id: { type: "string" },
 		planner: { type: "string", multiple: true }, workhorse: { type: "string", multiple: true }, oracle: { type: "string", multiple: true }, "oracle-window": { type: "string" },
 		"planner-effort": { type: "string" }, "workhorse-effort": { type: "string" }, "oracle-effort": { type: "string" },
 		target: { type: "string" }, "when-full": { type: "string" }, ship: { type: "string" }, "git-cli": { type: "string" }, "pr-command": { type: "string" }, "pr-state-command": { type: "string" }, test: { type: "string" }, "setup-command": { type: "string" }, harness: { type: "string" },
@@ -243,11 +244,11 @@ const COMMANDS = {
 			const c = loadConfig(flags.project ? repoRoot() : undefined);
 			for (const list of Object.values(c.roles)) list.forEach((m, i) => console.log(`${i ? "  then " : `${m.name}: `}${m.model} via ${m.harness}, ${m.window} token window, ${c.context.action} at ${m.target}, ${m.effort ?? "default"} effort`));
 			if (!Object.keys(c.roles).length) console.log("No models are set yet.");
-			console.log(`spec: ${c.spec}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}\ntelemetry: ${c.telemetry ? "on, kept on this computer" : "off"}`);
+			console.log(`spec: ${c.spec}\napproval: ${c.approval}\nship: ${c.ship}\ngit cli: ${typeof c.gitCli === "string" ? c.gitCli : c.gitCli.create}\ntest: ${c.test || "detected per project"}\nsetup command: ${c.setup || "none"}\ntelemetry: ${c.telemetry ? "on, kept on this computer" : "off"}`);
 		};
 		if (flags.json) {
 			const c = loadConfig(flags.project ? repoRoot() : undefined);
-			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, ship: c.ship, gitCli: c.gitCli, telemetry: c.telemetry };
+			const values = { harness: c.harness, planner: c.roles.planner, workhorse: c.roles.workhorse, oracle: c.roles.oracle ?? [], target: c.context.target, action: c.context.action, spec: c.spec, approval: c.approval, ship: c.ship, gitCli: c.gitCli, telemetry: c.telemetry };
 			for (const role of ["planner", "workhorse", "oracle"]) values[role] = values[role]?.map(({ model, window, effort }) => ({ model, window, effort }));
 			return console.log(JSON.stringify({ file, exists: fs.existsSync(file), values }));
 		}
@@ -295,7 +296,7 @@ const COMMANDS = {
 			...(flags["when-full"] && { action: flags["when-full"] }),
 		};
 		const next = merge(old, {
-			...Object.fromEntries(["harness", "spec", "ship", "test"].filter((k) => flags[k] !== undefined).map((k) => [k, flags[k]])),
+			...Object.fromEntries(["harness", "spec", "approval", "ship", "test"].filter((k) => flags[k] !== undefined).map((k) => [k, flags[k]])),
 			...(flags["setup-command"] !== undefined && { setup: flags["setup-command"] }),
 			...(Object.keys(context).length && { context: merge(old.context ?? {}, context) }),
 		});

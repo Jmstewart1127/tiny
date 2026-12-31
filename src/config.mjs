@@ -37,6 +37,9 @@ export const DEFAULTS = {
 	timeoutMin: 60,
 	setup: "",
 	test: "",
+	// How /tiny runs in the open session. "agent": to the end, with a reviewer for the plan and the spec.
+	// "manual": it asks the user after the plan and the spec, about the branch, and before a push.
+	approval: "agent",
 	ship: "draft-pr",
 	// Opens pull requests: "auto" (by the origin remote), "gh", "glab", or { create, state? } with your own commands.
 	gitCli: "auto",
@@ -70,6 +73,7 @@ export function loadConfig(repo) {
 	if (targetError(target)) throw new Stop(`"context.target" ${targetError(target)}.`);
 	config.roles = Object.fromEntries(Object.entries(config.roles).map(([name, value]) => [name, roleModels(config, name, value)]));
 	if (!["draft-pr", "branch"].includes(config.ship)) throw new Stop(`"ship" must be "draft-pr" or "branch".`);
+	if (!["manual", "agent"].includes(config.approval)) throw new Stop(`"approval" must be "manual" or "agent".`);
 	checkGitCli(config.gitCli);
 	if (typeof config.telemetry !== "boolean") throw new Stop(`"telemetry" must be true or false.`);
 	if (!["tiny", "openspec"].includes(config.spec)) throw new Stop(`"spec" must be "tiny" or "openspec".`);

@@ -1,6 +1,6 @@
 /**
  * Tiny for pi.
- *   /tiny <goal>          plan, spec, implement, review and ship, in this session. It asks before code is written and before a push
+ *   /tiny <goal>          plan, spec, implement, review and ship, in this session, until it is done. With approval set to "manual" it asks at each stage
  *   /tiny                 go on with it, after a pause or in a new session
  *   /tiny --change <name>  the same, for an OpenSpec change that is already written
  *   /tiny --background <goal>  the same without questions, in a separate copy. --chain, --council and --debrief work there
@@ -27,7 +27,7 @@ import { wizard } from "../src/wizard.mjs";
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "tiny.mjs");
 const BIN_FOLDER = path.join(path.dirname(BIN), "path");
 /** Skills that do one phase's work in the open session. The others only call the tiny command. */
-const PHASE_OF: Record<string, string> = { plan: "plan", spec: "spec", implement: "implement", tdd: "implement", review: "review", debrief: "review", ship: "ship", retro: "retro" };
+const PHASE_OF: Record<string, string> = { plan: "plan", spec: "spec", implement: "implement", tdd: "implement", review: "review", critique: "review", debrief: "review", ship: "ship", retro: "retro" };
 const MAX_TRIES = 2;
 const MAX_REFRESHES = 4;
 const FAILED_MS = 10 * 60_000;
@@ -104,6 +104,8 @@ interface Flow {
 	change?: string;
 	list?: string;
 	round: number;
+	/** How often a reviewer has read the current plan or spec. */
+	critiques?: number;
 	/** Review findings that were noted but not fixed. */
 	minor: string[];
 }
@@ -133,10 +135,10 @@ function readSettings(file: string) {
 	}
 }
 
-function settings(cwd: string): { target?: number | string | null; action?: string; telemetry?: boolean } {
+function settings(cwd: string): { target?: number | string | null; action?: string; telemetry?: boolean; approval?: string } {
 	const user = readSettings(process.env.TINY_CONFIG ?? path.join(os.homedir(), ".config", "tiny", "config.json"));
 	const project = readSettings(path.join(projectRoot(cwd), ".tiny", "config.json"));
-	return { ...user.context, ...project.context, telemetry: project.telemetry ?? user.telemetry };
+	return { ...user.context, ...project.context, telemetry: project.telemetry ?? user.telemetry, approval: project.approval ?? user.approval };
 }
 
 function tiny(cwd: string, args: string[]): Promise<string> {
@@ -227,10 +229,10 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("tiny-handoff", {
 		description: "Continue in a new session, with a handoff you can edit. Add what the new session should do",
 		handler: async (input, ctx) => {
-			const [, write, goal] = /^\s*(--write(?=\s|$))?\s*([\s\S]*?)\s*$/.exec(input)!;
+			const [, write, goal] = /^\s*(--(?:write|auto)(?=\s|$))?\s*([\s\S]*?)\s*$/.exec(input)!;
 			if (!ctx.hasUI) return ctx.ui.notify("A handoff opens a new session for you to go on in, so it needs an open pi session.", "warning");
 			if (!write) return askedToHandOff(goal, ctx);
-			await writeHandoff(goal || "Continue the work from the previous session where it left off.", ctx);
+			await writeHandoff(goal || "Continue the work from the previous session where it left off.", ctx, write === "--auto");
 		},
 	});
 	pi.on("input", async (event, ctx) => {
@@ -266,7 +268,7 @@ export default function (pi: ExtensionAPI) {
 	function footer(ctx: ExtensionContext, doing = "") {
 		const at = flowOf(ctx)?.stage ?? work?.skill;
 		const { left = 0, total = 0 } = work?.task ?? {};
-		const text = [at && `${at}${total > 1 ? ` ${total - left + 1}/${total}` : ""}`, doing].filter(Boolean).join(", ");
+		const text = [at && `${at}${work?.skill === "critique" && at !== "critique" ? " review" : ""}${total > 1 ? ` ${total - left + 1}/${total}` : ""}`, doing].filter(Boolean).join(", ");
 		ctx.ui.setStatus("tiny", text ? `Tiny: ${text}` : undefined);
 	}
 
@@ -433,7 +435,8 @@ export default function (pi: ExtensionAPI) {
 			return { action: "handled" };
 		}
 		work = { skill, request, refreshes: pending?.refreshes ?? 0 };
-		if (!pending) await clearOld(skill, ctx);
+		// Only a handoff goes on with a step. Without one, the step starts here, in a new session.
+		if (!pending?.carry) await clearOld(skill, ctx);
 		const carry = pending?.carry ? `\n\n### Handoff from the previous session\n\n${pending.carry}` : "";
 		const words = event.text.trim().split(/\s+/).slice(1);
 		if (skill === "implement") {
@@ -598,7 +601,7 @@ export default function (pi: ExtensionAPI) {
 			if (["artifact", "failed", "tiny"].includes(next.status)) return next;
 			const flow = flowOf(ctx);
 			if (next.status === "finished" && flow?.stage === "spec") {
-				await approve({ ...flow, change: next.change, list: next.change }, ctx);
+				await decide({ ...flow, change: next.change, list: next.change }, ctx);
 				return undefined;
 			}
 			ctx.ui.notify(next.message, next.status === "finished" ? "info" : "warning");
@@ -617,7 +620,7 @@ export default function (pi: ExtensionAPI) {
 			work = undefined;
 			tries = 0;
 			const flow = flowOf(ctx);
-			if (flow?.stage === "spec") return approve({ ...flow, change, list: change }, ctx);
+			if (flow?.stage === "spec") return decide({ ...flow, change, list: change }, ctx);
 			return ctx.ui.notify(`${next.message} Next: /skill:tiny-implement ${change}`, "info");
 		}
 		if (next.status === "failed") {
@@ -665,7 +668,9 @@ export default function (pi: ExtensionAPI) {
 	/** Continue in a session with an empty context. `goal` is what the next session is for. */
 	function handOff(goal: string, next: Omit<Pending, "previous">, ctx: ExtensionContext) {
 		shared.pending = { ...next, previous: ctx.sessionManager.getSessionFile() ?? "(ephemeral)" };
-		send(`${hasHandoff(ctx) ? "/handoff" : "/tiny-handoff --write"} ${goal}`);
+		// Without anyone to edit the prompt, the work goes straight on.
+		const how = flowOf(ctx) && byAgent(ctx) ? "/tiny-handoff --auto" : hasHandoff(ctx) ? "/handoff" : "/tiny-handoff --write";
+		send(`${how} ${goal}`);
 	}
 
 	/** Hand off the step in progress, so that the new session goes on with it. */
@@ -692,7 +697,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** What /handoff from pi-handoff-md does, for a pi without it. */
-	async function writeHandoff(goal: string, ctx: ExtensionCommandContext) {
+	async function writeHandoff(goal: string, ctx: ExtensionCommandContext, auto = false) {
 		const stay = (why: string, type: "info" | "error" = "info") => {
 			shared.pending = undefined;
 			if (work) halt(ctx, "paused");
@@ -732,7 +737,7 @@ export default function (pi: ExtensionAPI) {
 		} catch (error) {
 			return stay(`The handoff could not be written: ${(error as Error).message}.`, "error");
 		}
-		const text = draft && (await ctx.ui.editor("Edit handoff prompt", draft));
+		const text = draft && (auto ? draft : await ctx.ui.editor("Edit handoff prompt", draft));
 		if (!text?.trim()) return stay("Cancelled.");
 		const previous = ctx.sessionManager.getSessionFile();
 		const dir = path.join(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"), "handoffs");
@@ -785,7 +790,8 @@ export default function (pi: ExtensionAPI) {
 
 	/** Files from before this step must not pass for its result. */
 	async function clearOld(skill: string, ctx: ExtensionContext) {
-		if (PHASE_OF[skill] === "review") await step(ctx, "review-start");
+		if (skill === "critique") await step(ctx, "critique-start");
+		else if (PHASE_OF[skill] === "review") await step(ctx, "review-start");
 		if (skill === "ship") fs.rmSync(tinyFile(ctx.cwd, "pr.md"), { force: true });
 		if (skill === "plan" || skill === "spec") work!.stamp = written(tinyFile(ctx.cwd, `${skill}.md`));
 	}
@@ -837,7 +843,7 @@ export default function (pi: ExtensionAPI) {
 		const file = tinyFile(ctx.cwd, `${skill}.md`);
 		const result = stamp !== undefined && written(file) === stamp
 			? { status: "failed", message: `.tiny/${skill}.md was not written.` }
-			: await checking(ctx, skill === "review" ? "running the check of each problem" : "checking", () => step(ctx, PHASE_OF[skill]));
+			: await checking(ctx, skill === "review" ? "running the check of each problem" : "checking", () => step(ctx, skill === "critique" ? skill : PHASE_OF[skill]));
 		if (!ctx.isIdle()) return;
 		if (result.status === "failed") {
 			if (askedSomething(ctx)) return;
@@ -854,21 +860,22 @@ export default function (pi: ExtensionAPI) {
 		work = undefined;
 		tries = 0;
 		const flow = flowOf(ctx);
+		if (skill === "critique" && (flow?.stage === "plan" || flow?.stage === "spec")) return critiqued(flow, result, ctx);
 		if (flow?.stage === skill) {
-			if (skill === "plan") return approve(flow, ctx);
-			if (skill === "spec") return approve({ ...flow, list: TASKS }, ctx);
+			if (skill === "plan") return decide(flow, ctx);
+			if (skill === "spec") return decide({ ...flow, list: TASKS }, ctx);
 			if (skill === "review") return reviewed(flow, result, ctx);
 		}
 		if (skill === "ship") return offerPullRequest(flow?.stage === "ship" ? flow : undefined, ctx);
 		footer(ctx);
-		const next: Record<string, string> = { plan: "/skill:tiny-spec", spec: "/skill:tiny-implement", review: result.blockers ? `/skill:tiny-implement ${FINDINGS} fixes them` : "/skill:tiny-ship", debrief: result.blockers ? `/skill:tiny-implement ${FINDINGS} fixes them` : "" };
+		const next: Record<string, string> = { plan: "/skill:tiny-spec", spec: "/skill:tiny-implement", review: result.blockers ? `/skill:tiny-implement ${FINDINGS} fixes them` : "/skill:tiny-ship", debrief: result.blockers ? `/skill:tiny-implement ${FINDINGS} fixes them` : "", critique: "" };
 		ctx.ui.notify(`${result.message}${next[skill] && `${skill === "plan" || skill === "spec" ? " " : "\n\n"}Next: ${next[skill]}`}`, "info");
 	}
 
 	/* ---- /tiny <goal>: every step, one after another, in this session ---- */
 
 	async function startFlow(goal: string, change: string | undefined, ctx: ExtensionContext) {
-		if (!ctx.hasUI) return ctx.ui.notify("/tiny asks you before each stage, so it needs an open pi session. In a script, use: tiny run", "warning");
+		if (!ctx.hasUI) return ctx.ui.notify("/tiny works in an open pi session. In a script, use: tiny run", "warning");
 		const old = readFlow(ctx.cwd);
 		if (old) {
 			const options = ["Go on with it", "Start the new one instead", "Cancel"];
@@ -891,8 +898,8 @@ export default function (pi: ExtensionAPI) {
 		shared.flow = true;
 		shared.pending = undefined;
 		// It may only be waiting for an answer.
-		if (flow.stage === "plan" && (await step(ctx, "plan")).status === "done") return approve(flow, ctx);
-		if (flow.stage === "spec" && !flow.change && (await step(ctx, "spec")).status === "done") return approve({ ...flow, list: TASKS }, ctx);
+		if (flow.stage === "plan" && (await step(ctx, "plan")).status === "done") return decide(flow, ctx);
+		if (flow.stage === "spec" && !flow.change && (await step(ctx, "spec")).status === "done") return decide({ ...flow, list: TASKS }, ctx);
 		return runStage(flow, ctx);
 	}
 
@@ -938,47 +945,117 @@ export default function (pi: ExtensionAPI) {
 		if (after !== undefined && after !== before) fs.writeFileSync(file, after);
 	}
 
-	/** Show a finished plan or spec, and let the user decide. */
-	async function approve(flow: Flow, ctx: ExtensionContext) {
+	/** Print a finished plan, or the tasks of a finished spec. */
+	function show(flow: Flow, ctx: ExtensionContext) {
+		const root = projectRoot(ctx.cwd);
+		if (flow.stage === "plan") return ctx.ui.notify(readText(path.join(root, ".tiny", "plan.md")).trim(), "info");
+		const tasks = filesOf(flow, ctx).filter((f) => /tasks/.test(f)).flatMap((f) => {
+			const text = readText(path.join(root, f));
+			return flow.change ? text.split("\n").filter((l) => /^\s*[-*] \[/.test(l)) : [`- ${/^#\s*(?:Task:\s*)?(.+)$/m.exec(text)?.[1] ?? f}`];
+		});
+		ctx.ui.notify(`The spec is in ${flow.change ? `openspec/changes/${flow.change}/` : ".tiny/spec.md"}. Its tasks:\n${tasks.join("\n")}`, "info");
+	}
+
+	const byAgent = (ctx: ExtensionContext) => settings(ctx.cwd).approval !== "manual";
+
+	/** A plan or spec is finished. The settings say who decides on it. Esc always brings it to the user. */
+	async function decide(flow: Flow, ctx: ExtensionContext) {
+		if (!byAgent(ctx) || escaped) return approve(flow, ctx);
+		show(flow, ctx);
+		return critique(flow, ctx);
+	}
+
+	/** Have a reviewer read the plan or spec. In a new session, so that it does not share the writer's assumptions. */
+	function critique(flow: Flow, ctx: ExtensionContext) {
+		shared.flow = true;
+		saveFlow(ctx.cwd, flow);
+		ctx.ui.notify(`A reviewer reads the ${flow.stage} now, in a new session.`, "info");
+		const files = flow.stage === "plan" ? "the plan, `.tiny/plan.md`" : `the spec, ${flow.change ? `all of \`openspec/changes/${flow.change}/\`` : "`.tiny/spec.md` and every file in `.tiny/tasks/`"}. It was written from the plan, \`.tiny/plan.md\``;
+		shared.pending = { skill: "critique", request: `The goal: ${flow.goal}\n\nReview ${files}.`, refreshes: 0, previous: ctx.sessionManager.getSessionFile() ?? "(ephemeral)" };
+		send("/tiny-next --handoff");
+	}
+
+	/** The reviewer is done. Go on by itself where the settings allow it, and otherwise ask. */
+	async function critiqued(flow: Flow, { message, problems, question, stray }: { message: string; problems: string[]; question: string; stray: string[] }, ctx: ExtensionContext) {
+		ctx.ui.notify(message, "info");
+		const next = { ...flow, critiques: (flow.critiques ?? 0) + 1 };
+		let title = question ? `The reviewer asks: ${question}` : problems.length ? `The reviewer found ${problems.length} problem${problems.length > 1 ? "s" : ""}, listed above.` : stray.length ? "Files changed during the review, listed above." : "The reviewer found no problem.";
+		if (byAgent(ctx) && !escaped && !question) {
+			if (problems.length && next.critiques < MAX_REVIEWS) {
+				if (await change(next, problems, ctx)) return;
+			} else {
+				// A reviewer can always find something more, so what is left is noted, and shown at the end.
+				if (problems.length) ctx.ui.notify(`Going on after ${MAX_REVIEWS} reviews. What is left is noted, and shown again at the end.`, "info");
+				const problem = await accept({ ...next, minor: [...new Set([...flow.minor, ...problems])] }, ctx);
+				if (!problem) return;
+				title = problem;
+			}
+		}
+		return approve(next, ctx, title, problems);
+	}
+
+	/** Send the plan or spec back to the model that writes it. False if that model is not available. */
+	async function change(flow: Flow, wish: string | string[], ctx: ExtensionContext) {
+		const { stage } = flow;
+		if (!(await useRole(stage, ctx))) return false;
+		shared.flow = true;
+		saveFlow(ctx.cwd, flow);
+		tries = 0;
+		work = { skill: stage, request: flow.goal, refreshes: 0, ...(stage === "spec" && flow.change && { change: flow.change }) };
+		const where = stage === "plan" ? "`.tiny/plan.md`" : flow.change ? `\`openspec/changes/${flow.change}/\`` : "`.tiny/spec.md` and `.tiny/tasks/`";
+		const rules = "Read it again if you need to, change it, and keep its headings and format. Do not write code. Then stop.";
+		if (typeof wish === "string") {
+			note("corrected", ctx, wish);
+			pi.sendUserMessage(`The user wants a change to the ${stage}, in ${where}:\n\n${wish}\n\n${rules}`);
+		} else {
+			note("critique found problems", ctx, wish.join("\n"));
+			pi.sendUserMessage(`A reviewer found problems in the ${stage}, in ${where}:\n\n${wish.join("\n")}\n\nFix each one. If one is wrong, leave that part as it is and say why. ${rules}`);
+		}
+		return true;
+	}
+
+	/** Go on to the next stage. Returns what is wrong if the plan or spec does not pass its check. */
+	async function accept({ critiques, ...flow }: Flow, ctx: ExtensionContext): Promise<string | undefined> {
+		const { stage } = flow;
+		const check = stage === "spec" && flow.change ? JSON.parse(await tiny(ctx.cwd, ["spec", "--check", "--json"])) : await step(ctx, stage);
+		if (check.status === "failed") return check.message;
+		if (stage === "plan") await runStage({ ...flow, stage: "spec" }, ctx);
+		else await build({ ...flow, stage: "implement" }, ctx);
+	}
+
+	/** Show a finished plan or spec, and let the user decide. `found` is what a reviewer said about it. */
+	async function approve(flow: Flow, ctx: ExtensionContext, problem = "", found: string[] = []) {
 		escaped = false;
 		saveFlow(ctx.cwd, flow);
-		const root = projectRoot(ctx.cwd);
 		const { stage } = flow;
-		const show = () => {
-			if (stage === "plan") return ctx.ui.notify(readText(path.join(root, ".tiny", "plan.md")).trim(), "info");
-			const tasks = filesOf(flow, ctx).filter((f) => /tasks/.test(f)).flatMap((f) => {
-				const text = readText(path.join(root, f));
-				return flow.change ? text.split("\n").filter((l) => /^\s*[-*] \[/.test(l)) : [`- ${/^#\s*(?:Task:\s*)?(.+)$/m.exec(text)?.[1] ?? f}`];
-			});
-			ctx.ui.notify(`The spec is in ${flow.change ? `openspec/changes/${flow.change}/` : ".tiny/spec.md"}. Its tasks:\n${tasks.join("\n")}`, "info");
-		};
-		show();
-		const options = [stage === "plan" ? "Good. Write the spec" : "Good. Start building", "Ask for a change", "Read or edit it here", "Pause here"];
-		for (let problem = ""; ; ) {
+		// After a review, its findings should stay in view.
+		if (!flow.critiques) show(flow, ctx);
+		const good = stage === "plan" ? "Good. Write the spec" : "Good. Start building";
+		const fix = "Fix what the reviewer found";
+		const wish = "Ask for a change";
+		const edit = "Read or edit it here";
+		const review = `Have an agent review it${flow.critiques ? " again" : ""}`;
+		const options = [...(found.length ? [fix] : []), good, wish, edit, review, "Pause here"];
+		for (;;) {
 			ctx.ui.setStatus("tiny", `Tiny: ${stage}, waiting for you`);
 			const choice = await ctx.ui.select(`${problem && `${problem}\n\n`}The ${stage} is ready. What now?`, options);
 			problem = "";
-			if (choice === options[1]) {
-				const wish = (await ctx.ui.input("What should change?", "in your own words"))?.trim();
-				if (!wish || !(await useRole(stage, ctx))) continue;
-				shared.flow = true;
-				work = { skill: stage, request: flow.goal, refreshes: 0, ...(stage === "spec" && flow.change && { change: flow.change }) };
-				note("corrected", ctx, wish);
-				return pi.sendUserMessage(`The user wants a change to the ${stage}, in ${stage === "plan" ? "`.tiny/plan.md`" : flow.change ? `\`openspec/changes/${flow.change}/\`` : "`.tiny/spec.md` and `.tiny/tasks/`"}:\n\n${wish}\n\nRead it again if you need to, change it, and keep its headings and format. Do not write code. Then stop.`);
-			}
-			if (choice === options[2]) {
+			// What the user decides starts the count of reviews again.
+			const again = { ...flow, critiques: undefined };
+			if (choice === fix) {
+				if (await change(again, found, ctx)) return;
+			} else if (choice === wish) {
+				const text = (await ctx.ui.input("What should change?", "in your own words"))?.trim();
+				if (text && (await change(again, text, ctx))) return;
+			} else if (choice === edit) {
 				await editFile(filesOf(flow, ctx), ctx);
-				show();
-				continue;
+				show(flow, ctx);
+			} else if (choice === review) return critique(flow, ctx);
+			else if (choice !== good) return pauseFlow(flow, ctx);
+			else {
+				problem = (await accept(flow, ctx)) ?? "";
+				if (!problem) return;
 			}
-			if (choice !== options[0]) return pauseFlow(flow, ctx);
-			const check = stage === "spec" && flow.change ? JSON.parse(await tiny(ctx.cwd, ["spec", "--check", "--json"])) : await step(ctx, stage);
-			if (check.status === "failed") {
-				problem = check.message;
-				continue;
-			}
-			if (stage === "plan") return runStage({ ...flow, stage: "spec" }, ctx);
-			return build({ ...flow, stage: "implement" }, ctx);
 		}
 	}
 
@@ -991,7 +1068,7 @@ export default function (pi: ExtensionAPI) {
 			const slug = flow.goal.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-|-$/g, "") || "work";
 			const name = `tiny/${flow.change ?? slug}`;
 			const options = [`Create the branch ${name}`, `Stay on ${to.branch ?? "this commit"}`, "Pause here"];
-			const choice = await ctx.ui.select(`Tiny commits after each task. You are on ${to.branch ?? "no branch"}.`, options);
+			const choice = byAgent(ctx) ? options[0] : await ctx.ui.select(`Tiny commits after each task. You are on ${to.branch ?? "no branch"}.`, options);
 			if (choice === options[0]) {
 				const made = await step(ctx, "branch", name).catch(() => step(ctx, "branch", `${name}-${Date.now().toString(36)}`));
 				ctx.ui.notify(`Now on the branch ${made.branch}.`, "info");
@@ -1000,7 +1077,8 @@ export default function (pi: ExtensionAPI) {
 		const { ok, suite, output } = await checking(ctx, "running the test suite first", () => step(ctx, "baseline"));
 		if (!ok && !escaped) {
 			const options = ["Pause here, to fix that first", "Go on. The tasks will fix it"];
-			const choice = await ctx.ui.select(`The test suite already fails, and no task counts as done until it passes: ${suite}\n\n${output.slice(-800)}`, options);
+			if (byAgent(ctx)) ctx.ui.notify(`The test suite already fails: ${suite}. Going on, but no task counts as done until it passes.\n\n${output.slice(-800)}`, "warning");
+			const choice = byAgent(ctx) ? options[1] : await ctx.ui.select(`The test suite already fails, and no task counts as done until it passes: ${suite}\n\n${output.slice(-800)}`, options);
 			if (choice !== options[1]) return pauseFlow(flow, ctx);
 		}
 		return runStage(flow, ctx);
@@ -1020,7 +1098,7 @@ export default function (pi: ExtensionAPI) {
 		return runStage({ ...flow, stage: "ship" }, ctx);
 	}
 
-	/** Nothing leaves this computer without this answer. */
+	/** Nothing leaves this computer without this answer, or an approval and ship setting that say so. */
 	async function offerPullRequest(flow: Flow | undefined, ctx: ExtensionContext) {
 		const file = path.join(projectRoot(ctx.cwd), ".tiny", "pr.md");
 		const to = await step(ctx, "where").catch((error: Error) => ({ git: true, local: error.message }));
@@ -1030,7 +1108,7 @@ export default function (pi: ExtensionAPI) {
 			const options = [`Push ${to.branch} and open a draft pull request`, "Read or edit the text here", "Keep it local"];
 			for (;;) {
 				ctx.ui.notify(readText(file).trim(), "info");
-				const choice = await ctx.ui.select("Ready to ship?", options);
+				const choice = flow && byAgent(ctx) && !escaped ? options[0] : await ctx.ui.select("Ready to ship?", options);
 				if (choice === options[1]) {
 					await editFile([".tiny/pr.md"], ctx);
 					continue;
@@ -1181,7 +1259,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 		}
-		if (work && ["plan", "spec", "review", "debrief", "ship"].includes(work.skill)) {
+		if (work && ["plan", "spec", "review", "critique", "debrief", "ship"].includes(work.skill)) {
 			if (event.aborted) return ctx.ui.notify(`Paused. Say what to change, or run ${goOn ?? `/skill:tiny-${work.skill}`} to start this step again.`, "info");
 			try {
 				return await checkStep(ctx);

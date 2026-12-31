@@ -14,7 +14,7 @@ const suiteOf = ({ config, dir }) => config.test || detectTest(dir);
 const gate = (error, message, more) => (error ? { status: "failed", message: error } : { status: "done", message, ...more });
 
 /** What belongs to one change. A new goal starts without it. */
-const OF_A_CHANGE = ["plan.md", "spec.md", "tasks", "decisions.md", "commit.md", "blocked.md", "no-change.md", "review.json", "review-checked.json", "review-start.json", "repro", "repro-kept", "pr.md", "current-task.json", "started-tasks.json", "current-spec.json", "change-base.json", "paused.json", "paused-spec.json"];
+const OF_A_CHANGE = ["plan.md", "spec.md", "tasks", "decisions.md", "commit.md", "blocked.md", "no-change.md", "review.json", "review-checked.json", "review-start.json", "repro", "repro-kept", "critique.json", "critique-start.json", "pr.md", "current-task.json", "started-tasks.json", "current-spec.json", "change-base.json", "paused.json", "paused-spec.json"];
 
 /** Move the files of the last change out of the way. Nothing is deleted. */
 function fresh({ dir }) {
@@ -66,6 +66,34 @@ async function review(at) {
 	return { status: "done", message, blockers: blockers.length, minor: minor.map(line) };
 }
 
+/** What a reviewer said about a plan or spec. Its problems are opinions, so nothing here can prove them. */
+function critique({ dir }) {
+	const name = ".tiny/critique.json";
+	const text = read(path.join(dir, name));
+	const failed = (message) => ({ status: "failed", message });
+	if (!text) return failed(`${name} was not written.`);
+	let data;
+	try {
+		data = JSON.parse(text);
+	} catch (error) {
+		return failed(`${name} is not valid JSON: ${error.message}`);
+	}
+	if (!Array.isArray(data?.problems)) return failed(`${name} needs a "problems" array.`);
+	for (const [i, p] of data.problems.entries()) {
+		const missing = ["title", "why", "fix"].find((key) => typeof p?.[key] !== "string" || !p[key].trim());
+		if (missing) return failed(`problems[${i}] needs a "${missing}".`);
+	}
+	const problems = data.problems.map((p) => `- ${p.title}${p.file ? ` (${p.file})` : ""}: ${p.why}\n  Fix: ${p.fix}`);
+	const question = typeof data.question === "string" ? data.question.trim() : "";
+	const stray = changedSince(dir, readJson(path.join(dir, ".tiny", "critique-start.json"), {})) ?? [];
+	const message = [
+		problems.length ? `The reviewer found ${problems.length} problem${problems.length > 1 ? "s" : ""}:\n${problems.join("\n")}` : "The reviewer found no problem.",
+		question && `It asks: ${question}`,
+		stray.length && `Check this: files changed during the review, which should only read: ${stray.join(", ")}`,
+	].filter(Boolean).join("\n\n");
+	return { status: "done", message, problems, question, stray };
+}
+
 function fix({ dir }) {
 	const { blockers = [] } = readJson(path.join(dir, ".tiny", "review-checked.json"), {});
 	if (!blockers.length) throw new Stop("There are no proven review findings to fix. Run the tiny-review skill first.");
@@ -91,13 +119,18 @@ function publish(at) {
 
 const file = (at, name) => path.join(at.dir, ".tiny", name);
 export const STEPS = {
-	fresh, where, review, fix, publish,
+	fresh, where, review, critique, fix, publish,
 	plan: (at) => gate(planError(read(file(at, "plan.md"))), "The plan is written: .tiny/plan.md", { file: file(at, "plan.md") }),
 	spec: (at) => gate(tinySpecError(at.dir), "The spec is written: .tiny/spec.md and .tiny/tasks/"),
 	ship: (at) => gate(prError(read(file(at, "pr.md"))), "The pull request text is written: .tiny/pr.md", { file: file(at, "pr.md") }),
 	"review-start"(at) {
 		for (const f of ["review.json", "repro"]) fs.rmSync(file(at, f), { recursive: true, force: true });
 		write(file(at, "review-start.json"), JSON.stringify({ files: dirty(at.dir) }));
+		return {};
+	},
+	"critique-start"(at) {
+		fs.rmSync(file(at, "critique.json"), { force: true });
+		write(file(at, "critique-start.json"), JSON.stringify({ files: dirty(at.dir) }));
 		return {};
 	},
 	/** Does the suite pass before any work? No task can be finished until it does. */

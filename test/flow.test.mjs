@@ -7,7 +7,14 @@ import { test } from "node:test";
 import { parseTiny } from "../src/args.mjs";
 import { hasPi, openspecChange, ROOT, rpc, world } from "./helpers.mjs";
 
-const SETUP = ["setup", "--planner", "stub/stub@65536@high", "--workhorse", "stub/stub@65536@low", "--target", "60%"];
+const SETUP = ["setup", "--planner", "stub/stub@65536@high", "--workhorse", "stub/stub@65536@low", "--target", "60%", "--approval", "manual"];
+const hasOpenspec = (() => {
+	try {
+		return !!execFileSync("which", ["openspec"]);
+	} catch {
+		return false;
+	}
+})();
 const bigWindow = (w) => {
 	const file = path.join(w.env.PI_CODING_AGENT_DIR, "models.json");
 	fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("16384", "65536"));
@@ -202,4 +209,90 @@ test("pi: a step falls back when the server does not have its model, before it s
 		await pi.until(/No other model of your workhorse is available/);
 		assert.equal(w.stub.calls.filter((c) => c.model === "gone-too").length, 1);
 	}
+});
+
+const PROBLEM = (title) => ({ problems: [{ title, file: ".tiny/plan.md", why: "the goal says so", fix: "add it" }], question: "" });
+
+test("pi: by default /tiny goes on until it is done, and a reviewer checks the plan and the spec", { skip: !hasPi, timeout: 120_000 }, async (t) => {
+	// The first plan has a problem, then none. The spec keeps having one.
+	const w = await world(t, { stub: { critic: [PROBLEM("No unicode"), undefined, PROBLEM("No tabs"), PROBLEM("Still no tabs")] } });
+	bigWindow(w);
+	await assert.rejects(w.tiny("setup", "--approval", "maybe"), /"approval" must be/);
+	await w.tiny(...SETUP.slice(0, -2), "--pr-command", "echo https://example.test/pr/9");
+	start(w);
+	const git = (...args) => execFileSync("git", args, { cwd: w.repo, encoding: "utf8" }).trim();
+	git("add", "-A");
+	git("commit", "-qm", "first");
+	const origin = path.join(w.repo, "..", "origin.git");
+	execFileSync("git", ["init", "-q", "--bare", origin]);
+	git("remote", "add", "origin", origin);
+	const pi = rpc(t, w);
+	pi.send("/tiny add slugify");
+	await pi.until(/^Done: add slugify/, 100_000);
+	const said = pi.said.join("\n");
+	assert.doesNotMatch(said, /DIALOG/);
+	assert.match(said, /Handing off to a fresh session/);
+	assert.equal(said.match(/A reviewer reads the plan now/g).length, 2);
+	assert.equal(said.match(/A reviewer reads the spec now/g).length, 2);
+	assert.match(said, /Done: add slugify\nhttps:\/\/example\.test\/pr\/9[\s\S]*not fixed:[\s\S]*Still no tabs/);
+	assert.match(fs.readFileSync(path.join(w.repo, ".tiny", "plan.md"), "utf8"), /FIXED: - No unicode/);
+	assert.ok(pi.footer.some((f) => /^Tiny: plan review/.test(f)), [...new Set(pi.footer)].join("\n"));
+	const first = w.stub.calls.find((c) => c.prompt.includes("\n# Critique\n"));
+	assert.match(first.prompt, /The goal: add slugify\n\nReview the plan, `\.tiny\/plan\.md`/);
+	assert.equal(first.effort, "high");
+	assert.equal(git("log", "--format=%s", "main"), "first", "main is left alone");
+	assert.match(git("ls-remote", "--heads", "origin"), /^\S+\s+refs\/heads\/tiny\/add-slugify$/);
+	assert.match(git("show", "HEAD:index.mjs"), /\?\? ""/);
+});
+
+test("pi: /tiny still asks what only the user can answer", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	const w = await world(t, { git: false, stub: { critic: [{ problems: [], question: "Which alphabet?" }] } });
+	bigWindow(w);
+	await w.tiny(...SETUP.slice(0, -2));
+	start(w);
+	const pi = rpc(t, w, user([/^The reviewer asks: Which alphabet\?/, /Pause/]));
+	pi.send("/tiny add slugify");
+	await pi.until(/^Paused\. \/tiny goes on/);
+});
+
+test("pi: at a manual stop the user can have an agent review it, and decides what to do with the result", { skip: !hasPi, timeout: 120_000 }, async (t) => {
+	const w = await world(t, { git: false, stub: { critic: [PROBLEM("No unicode"), { problems: [], question: "Which alphabet?" }] } });
+	bigWindow(w);
+	await w.tiny(...SETUP);
+	start(w);
+	const pi = rpc(t, w, user(
+		[/^The plan is ready/, /^Have an agent review it$/], [/^The reviewer found 1 problem/, /Fix what the reviewer found/],
+		[/^The plan is ready/, /^Have an agent review it$/], [/^The reviewer asks: Which alphabet\?/, /Pause/],
+	));
+	pi.send("/tiny add slugify");
+	await pi.until(/^Paused\. \/tiny goes on/);
+	assert.match(fs.readFileSync(path.join(w.repo, ".tiny", "plan.md"), "utf8"), /FIXED: - No unicode/);
+	// Turned on later: going on asks the reviewer first, and then needs nobody.
+	await w.tiny("setup", "--approval", "agent");
+	const second = rpc(t, w, user());
+	second.send("/tiny");
+	await second.until(/^Done: add slugify/);
+	assert.doesNotMatch(second.said.join("\n"), /DIALOG .*is ready/);
+});
+
+test("pi: /tiny goes to the end with an OpenSpec change too, and reviews it", { skip: !hasPi || !hasOpenspec, timeout: 120_000 }, async (t) => {
+	const w = await world(t, { stub: { critic: [undefined, PROBLEM("No tabs")] } });
+	bigWindow(w);
+	await w.tiny(...SETUP.slice(0, -2), "--spec", "openspec", "--ship", "branch");
+	start(w);
+	fs.mkdirSync(path.join(w.repo, "openspec", "changes"), { recursive: true });
+	fs.writeFileSync(path.join(w.repo, "openspec", "config.yaml"), "schema: spec-driven\n");
+	const git = (...args) => execFileSync("git", args, { cwd: w.repo, encoding: "utf8" }).trim();
+	git("add", "-A");
+	git("commit", "-qm", "first");
+	const pi = rpc(t, w);
+	pi.send("/tiny add slugify");
+	await pi.until(/^Done: add slugify/, 100_000);
+	const said = pi.said.join("\n");
+	assert.doesNotMatch(said, /DIALOG/);
+	assert.equal(said.match(/A reviewer reads the spec now/g).length, 2);
+	const reviews = w.stub.calls.filter((c) => c.prompt.includes("\n# Critique\n"));
+	assert.ok(reviews.some((c) => /all of `openspec\/changes\/[\w-]+\/`/.test(c.prompt)));
+	assert.ok(w.stub.calls.some((c) => /^A reviewer found problems in the spec, in `openspec\/changes\//.test(c.prompt)));
+	assert.match(said, /The commits are on the branch tiny\/add-slugify\. Nothing was pushed/);
 });
