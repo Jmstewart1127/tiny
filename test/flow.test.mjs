@@ -271,7 +271,11 @@ test("pi: by default /tiny goes on until it is done, and a reviewer checks the p
 	assert.match(said, /Handing off to a fresh session/);
 	assert.equal(said.match(/A reviewer reads the plan now/g).length, 2);
 	assert.equal(said.match(/A reviewer reads the spec now/g).length, 2);
-	assert.match(said, /Done: add slugify\nhttps:\/\/example\.test\/pr\/9[\s\S]*not fixed:[\s\S]*Still no tabs/);
+	assert.match(said, /Done: add slugify\nhttps:\/\/example\.test\/pr\/9/);
+	assert.match(said, /The last fixes to the spec were not reviewed again, after 2 reviews/);
+	const fixes = w.stub.calls.filter((c) => c.tools && !c.toolResults && c.prompt.startsWith("A reviewer found problems in the spec")).map((c) => c.prompt);
+	assert.deepEqual(fixes.map((p) => /No tabs|Still no tabs/.exec(p)[0]), ["No tabs", "Still no tabs"], "also what the last review found");
+	assert.doesNotMatch(said, /not fixed:[\s\S]*no tabs/, "it was fixed, so it is not listed as open");
 	assert.match(fs.readFileSync(path.join(w.repo, ".tiny", "plan.md"), "utf8"), /FIXED: - No unicode/);
 	assert.ok(pi.footer.some((f) => /^Tiny: plan review/.test(f)), [...new Set(pi.footer)].join("\n"));
 	const first = w.stub.calls.find((c) => c.prompt.includes("\n# Critique\n"));
@@ -332,4 +336,46 @@ test("pi: /tiny goes to the end with an OpenSpec change too, and reviews it", { 
 	assert.ok(reviews.some((c) => /all of `openspec\/changes\/[\w-]+\/`/.test(c.prompt)));
 	assert.ok(w.stub.calls.some((c) => /^A reviewer found problems in the spec, in `openspec\/changes\//.test(c.prompt)));
 	assert.match(said, /The commits are on the branch tiny\/add-slugify\. Nothing was pushed/);
+});
+
+for (const [vacuous, format] of [[true, "tiny"], [true, "openspec"], ["stubborn", "tiny"]]) {
+	test(`pi: a ${format} spec whose test passes before the work goes back once${vacuous === "stubborn" ? ", and then the user is told" : ""}`, { skip: !hasPi || (format === "openspec" && !hasOpenspec), timeout: 120_000 }, async (t) => {
+		const w = await world(t, { stub: { vacuous } });
+		bigWindow(w);
+		await w.tiny(...SETUP.slice(0, -2), "--spec", format, "--ship", "branch");
+		start(w);
+		if (format === "openspec") {
+			fs.mkdirSync(path.join(w.repo, "openspec", "changes"), { recursive: true });
+			fs.writeFileSync(path.join(w.repo, "openspec", "config.yaml"), "schema: spec-driven\n");
+		}
+		execFileSync("git", ["add", "-A"], { cwd: w.repo });
+		execFileSync("git", ["commit", "-qm", "first"], { cwd: w.repo });
+		const pi = rpc(t, w);
+		pi.send("/tiny add slugify");
+		await pi.until(/^Done: add slugify/, 100_000);
+		const said = pi.said.join("\n");
+		assert.doesNotMatch(said, /DIALOG/);
+		const sent = w.stub.calls.filter((c) => c.tools && !c.toolResults && c.prompt.includes("These tests pass already"));
+		assert.equal(sent.length, 1);
+		assert.match(sent[0].prompt, /: `test -f index\.mjs`\n/);
+		assert.doesNotMatch(sent[0].prompt, /titles\.test/, "a test that fails now is fine");
+		(vacuous === "stubborn" ? assert.match : assert.doesNotMatch)(said, /also passed before the work, so look at this one yourself/);
+	});
+}
+
+test("pi: a pause does not lose what the reviewer found", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	const w = await world(t, { git: false });
+	bigWindow(w);
+	await w.tiny(...SETUP.slice(0, -2));
+	start(w);
+	const headings = ["Goal", "Current code", "Approach", "Rejected", "Risks", "Out of scope"].map((h) => `## ${h}\nx`).join("\n");
+	fs.mkdirSync(path.join(w.repo, ".tiny"), { recursive: true });
+	fs.writeFileSync(path.join(w.repo, ".tiny", "plan.md"), headings);
+	// As pi leaves it when it is closed during the last fix.
+	fs.writeFileSync(path.join(w.repo, ".tiny", "flow.json"), JSON.stringify({ goal: "add slugify", stage: "plan", round: 1, critiques: 2, minor: [], unfixed: ["- No unicode: the goal says so"] }));
+	const pi = rpc(t, w);
+	pi.send("/tiny");
+	await pi.until(/^Done: add slugify/);
+	assert.match(fs.readFileSync(path.join(w.repo, ".tiny", "plan.md"), "utf8"), /FIXED: - No unicode/);
+	assert.match(pi.said.join("\n"), /The last fixes to the plan were not reviewed again/);
 });

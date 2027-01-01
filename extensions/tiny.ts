@@ -107,6 +107,8 @@ interface Flow {
 	round: number;
 	/** How often a reviewer has read the current plan or spec. */
 	critiques?: number;
+	/** What the plan or spec is being changed for. Kept until that is done, so that a pause does not lose it. */
+	unfixed?: string | string[];
 	/** Review findings that were noted but not fixed. */
 	minor: string[];
 }
@@ -615,7 +617,12 @@ export default function (pi: ExtensionAPI) {
 
 	/** Check what the model wrote. Then ask for the next artifact, or for a fix. */
 	async function checkSpec(change: string, ctx: ExtensionContext) {
-		const next: SpecStep = JSON.parse(await tiny(ctx.cwd, ["spec", "--check", "--json"]));
+		let next: SpecStep = JSON.parse(await tiny(ctx.cwd, ["spec", "--check", "--json"]));
+		if (next.status === "finished") {
+			const weak = await weakTests(ctx, change);
+			if (weak) next = { ...next, status: "failed", message: weak };
+			if (weak && escaped && ctx.isIdle()) return pauseHere(ctx, weak);
+		}
 		if (!ctx.isIdle()) return;
 		if (next.status === "finished") {
 			note("done", ctx);
@@ -634,6 +641,12 @@ export default function (pi: ExtensionAPI) {
 		if (overTarget(ctx)) return refresh(ctx, next.status === "failed" ? next.message : "");
 		if (next.id) ctx.ui.notify(`Writing the OpenSpec change ${change}: ${next.id}.`, "info");
 		pi.sendUserMessage(specPrompt(next));
+	}
+
+	/** What to correct in a finished spec whose tests pass before any work. Not worth stopping for, so only while there are tries left. */
+	async function weakTests(ctx: ExtensionContext, ...change: string[]): Promise<string | undefined> {
+		if (tries >= MAX_TRIES || !ctx.isIdle()) return undefined;
+		return (await checking(ctx, "checking that the tests can fail", () => step(ctx, "weak-tests", ...change))).message;
 	}
 
 	/** Check that the test fails, then that the fix passes it. */
@@ -843,12 +856,14 @@ export default function (pi: ExtensionAPI) {
 	async function checkStep(ctx: ExtensionContext) {
 		const { skill, stamp } = work!;
 		const file = tinyFile(ctx.cwd, `${skill}.md`);
-		const result = stamp !== undefined && written(file) === stamp
+		let result = stamp !== undefined && written(file) === stamp
 			? { status: "failed", message: `.tiny/${skill}.md was not written.` }
 			: await checking(ctx, skill === "review" ? "running the check of each problem" : "checking", () => step(ctx, skill === "critique" ? skill : PHASE_OF[skill]));
+		const weak = skill === "spec" && result.status === "done" && !escaped ? await weakTests(ctx) : undefined;
+		if (weak) result = { status: "failed", message: weak };
 		if (!ctx.isIdle()) return;
 		if (result.status === "failed") {
-			if (askedSomething(ctx)) return;
+			if (!weak && askedSomething(ctx)) return;
 			if (escaped) return pauseHere(ctx, result.message);
 			note(tries < MAX_TRIES ? "check failed" : "gave up", ctx, result.message);
 			if (tries >= MAX_TRIES) halt(ctx, "stopped");
@@ -899,6 +914,7 @@ export default function (pi: ExtensionAPI) {
 		const flow = readFlow(ctx.cwd)!;
 		shared.flow = true;
 		shared.pending = undefined;
+		if (flow.unfixed && (await change(flow, flow.unfixed, ctx))) return;
 		// It may only be waiting for an answer.
 		if (flow.stage === "plan" && (await step(ctx, "plan")).status === "done") return decide(flow, ctx);
 		if (flow.stage === "spec" && !flow.change && (await step(ctx, "spec")).status === "done") return decide({ ...flow, list: TASKS }, ctx);
@@ -961,10 +977,14 @@ export default function (pi: ExtensionAPI) {
 	const byAgent = (ctx: ExtensionContext) => settings(ctx.cwd).approval !== "manual";
 
 	/** A plan or spec is finished. The settings say who decides on it. Esc always brings it to the user. */
-	async function decide(flow: Flow, ctx: ExtensionContext) {
+	async function decide({ unfixed, ...flow }: Flow, ctx: ExtensionContext) {
 		if (!byAgent(ctx) || escaped) return approve(flow, ctx);
 		show(flow, ctx);
-		return critique(flow, ctx);
+		if ((flow.critiques ?? 0) < MAX_REVIEWS) return critique(flow, ctx);
+		// A reviewer can always find something more, so this has to end somewhere.
+		ctx.ui.notify(`The last fixes to the ${flow.stage} were not reviewed again, after ${MAX_REVIEWS} reviews.`, "info");
+		const problem = await accept(flow, ctx);
+		if (problem) return approve(flow, ctx, problem);
 	}
 
 	/** Have a reviewer read the plan or spec. In a new session, so that it does not share the writer's assumptions. */
@@ -983,12 +1003,11 @@ export default function (pi: ExtensionAPI) {
 		const next = { ...flow, critiques: (flow.critiques ?? 0) + 1 };
 		let title = question ? `The reviewer asks: ${question}` : problems.length ? `The reviewer found ${problems.length} problem${problems.length > 1 ? "s" : ""}, listed above.` : stray.length ? "Files changed during the review, listed above." : "The reviewer found no problem.";
 		if (byAgent(ctx) && !escaped && !question) {
-			if (problems.length && next.critiques < MAX_REVIEWS) {
+			// Fixed in the plan or spec itself, since that is all the next steps are sure to see.
+			if (problems.length) {
 				if (await change(next, problems, ctx)) return;
 			} else {
-				// A reviewer can always find something more, so what is left is noted, and shown at the end.
-				if (problems.length) ctx.ui.notify(`Going on after ${MAX_REVIEWS} reviews. What is left is noted, and shown again at the end.`, "info");
-				const problem = await accept({ ...next, minor: [...new Set([...flow.minor, ...problems])] }, ctx);
+				const problem = await accept(next, ctx);
 				if (!problem) return;
 				title = problem;
 			}
@@ -1001,7 +1020,7 @@ export default function (pi: ExtensionAPI) {
 		const { stage } = flow;
 		if (!(await useRole(stage, ctx))) return false;
 		shared.flow = true;
-		saveFlow(ctx.cwd, flow);
+		saveFlow(ctx.cwd, { ...flow, unfixed: wish });
 		tries = 0;
 		work = { skill: stage, request: flow.goal, refreshes: 0, ...(stage === "spec" && flow.change && { change: flow.change }) };
 		const where = stage === "plan" ? "`.tiny/plan.md`" : flow.change ? `\`openspec/changes/${flow.change}/\`` : "`.tiny/spec.md` and `.tiny/tasks/`";
@@ -1017,7 +1036,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** Go on to the next stage. Returns what is wrong if the plan or spec does not pass its check. */
-	async function accept({ critiques, ...flow }: Flow, ctx: ExtensionContext): Promise<string | undefined> {
+	async function accept({ critiques, unfixed, ...flow }: Flow, ctx: ExtensionContext): Promise<string | undefined> {
 		const { stage } = flow;
 		const check = stage === "spec" && flow.change ? JSON.parse(await tiny(ctx.cwd, ["spec", "--check", "--json"])) : await step(ctx, stage);
 		if (check.status === "failed") return check.message;

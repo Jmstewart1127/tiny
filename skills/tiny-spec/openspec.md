@@ -19,4 +19,6 @@ Rules:
 - [ ] 1.1 Add `toCsv(rows)` in src/csv.ts, quoting commas. Test: `npm test -- csv`
 ```
 
+  The command must fail today: Tiny runs it before the work starts. When the test file exists already, name the test to add in the task, and look for it first: `grep -q "quotes commas" test/csv.test.ts && npm test -- csv`.
+
   Each `##` group must work by itself, because it may become its own pull request. Each task includes its own tests. The full suite must pass after every task.

@@ -6,6 +6,7 @@ import { detectTest, loadConfig } from "./config.mjs";
 import { changedInPause, changedSince, commitFiles, diffSince, dirty, endPause, gather, head, keepCopy, pause } from "./files.mjs";
 import { commitMessage, ignoreTiny, Run } from "./run.mjs";
 import { FRAMEWORKS, tickTask, unreadableTest } from "./spec.mjs";
+import { wasWeak } from "./weak-tests.mjs";
 import { git, read, readJson, shell, Stop, tail, tryGit, write } from "./util.mjs";
 
 const LOCAL = ".tiny/tasks";
@@ -226,6 +227,7 @@ export async function finishTask(id, name) {
 
 	const its = own ? "The task" : `Task ${id}`;
 	const proof = !checks.length ? "is marked done, but nothing proves it: it has no test command and no test suite was found."
+		: wasWeak(dir, test) ? "is done, and its checks pass. Its own test also passed before the work, so look at this one yourself."
 		: test || started.checks || own ? "is done, and its checks pass."
 			: "is done as far as the full suite can tell. It has no test of its own.";
 	return result([
