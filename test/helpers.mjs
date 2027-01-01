@@ -77,6 +77,7 @@ export function rpc(t, w, answer = (e) => e.options?.find((o) => /this project o
 	return {
 		said, footer,
 		send: (message) => pi.stdin.write(`${JSON.stringify({ type: "prompt", message })}\n`),
+		command: (message) => pi.stdin.write(`${JSON.stringify(message)}\n`),
 		until: (pattern, ms = 60_000) => new Promise((resolve, reject) => {
 			const timer = setTimeout(() => reject(new Error(`never said ${pattern}:\n${said.join("\n")}`)), ms);
 			check = () => said.some((m) => pattern.test(m)) && (clearTimeout(timer), resolve());

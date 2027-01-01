@@ -214,6 +214,51 @@ test("pi: a step falls back when the server does not have its model, before it s
 	}
 });
 
+/** Adds models to the stub server's provider. */
+const addModels = (w, ...ids) => {
+	const file = path.join(w.env.PI_CODING_AGENT_DIR, "models.json");
+	const config = JSON.parse(fs.readFileSync(file, "utf8"));
+	const [stub] = config.providers.stub.models;
+	stub.contextWindow = 65536;
+	config.providers.stub.models.push(...ids.map((id) => ({ ...stub, id, name: id })));
+	fs.writeFileSync(file, JSON.stringify(config));
+};
+
+test("pi: a model that failed is tried before one that its server does not list", { skip: !hasPi, timeout: 90_000 }, async (t) => {
+	const gone = ["flaky", "spare"];
+	const w = await world(t, { stub: { gone, listed: ["stub", "flaky"] } });
+	addModels(w, "flaky", "spare");
+	await w.tiny("setup", "--planner", "stub/stub", "--workhorse", "stub/flaky@65536", "--target", "60%");
+	openspecChange(w);
+	const pi = rpc(t, w);
+	pi.send("/skill:tiny-implement");
+	await pi.until(/No other model of your workhorse is available/);
+	// Only flaky has failed. The spare has not been tried yet.
+	await w.tiny("setup", "--workhorse", "stub/flaky@65536", "--workhorse", "stub/spare@65536");
+	gone.splice(0, 1);
+	const before = w.stub.calls.length;
+	pi.send("/skill:tiny-implement");
+	await pi.until(/last task in slugs/);
+	assert.deepEqual([...new Set(w.stub.calls.slice(before).map((c) => c.model))], ["flaky"]);
+});
+
+test("pi: a handoff without a step stays on the model it came from", { skip: !hasPi, timeout: 60_000 }, async (t) => {
+	const w = await world(t, { stub: { listed: ["stub", "chosen"] } });
+	addModels(w, "chosen");
+	await w.tiny(...SETUP);
+	const settings = path.join(w.env.PI_CODING_AGENT_DIR, "settings.json");
+	const pi = rpc(t, w, (e) => e.prefill);
+	pi.command({ type: "set_model", provider: "stub", modelId: "chosen" });
+	pi.send("SOME-EARLIER-WORK");
+	while (!w.stub.calls.length) await new Promise((r) => setTimeout(r, 50));
+	await new Promise((r) => setTimeout(r, 500));
+	fs.writeFileSync(settings, JSON.stringify({ defaultProvider: "stub", defaultModel: "stub" }));
+	pi.send("/skill:tiny-handoff now do it for teams");
+	const kickoff = () => w.stub.calls.find((c) => c.tools && c.prompt.includes("Previous session: "));
+	for (let i = 0; !kickoff() && i < 400; i++) await new Promise((r) => setTimeout(r, 50));
+	assert.deepEqual(w.stub.calls.map((c) => c.model), ["chosen", "chosen", "chosen"], "the work, the handoff and the new session");
+});
+
 test("a list of choices also takes typed text", { skip: !hasPi }, async () => {
 	const pi = path.dirname(fs.realpathSync(execFileSync("which", ["pi"], { encoding: "utf8" }).trim()));
 	const tui = await import(pathToFileURL(createRequire(path.join(pi, "x.js")).resolve("@earendil-works/pi-tui")).href);

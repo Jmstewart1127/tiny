@@ -232,7 +232,7 @@ The target is checked after each turn, so one large tool result can go past it. 
 
 The same target applies when you run a step skill in pi. At the target, Tiny stops the model between turns and hands off: a new session continues the same step with the same model, up to 4 times. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, that is its `/handoff`. Otherwise Tiny does the same: the model writes a prompt for the next session, you can edit it, a copy is saved in `~/.pi/agent/handoffs/`, and the new session starts with it.
 
-To hand off yourself, run `/skill:tiny-handoff` or `/tiny-handoff`, with the goal of the next session if it is a different one: `/tiny-handoff now do the same for teams`. Without a goal, a Tiny step in progress goes on as that step. In opencode the skill writes the prompt to `.tiny/handoff.md`, and you start the new session.
+To hand off yourself, run `/skill:tiny-handoff` or `/tiny-handoff`, with the goal of the next session if it is a different one: `/tiny-handoff now do the same for teams`. Without a goal, a Tiny step in progress goes on as that step, with the model set for it. Any other handoff stays on the model you were using. In opencode the skill writes the prompt to `.tiny/handoff.md`, and you start the new session.
 
 In sessions that run no Tiny skill, or with `compact`, it only tells you which command to run.
 

@@ -92,6 +92,8 @@ interface Shared {
 	flow?: boolean;
 	/** Models that answered with an error, and when. They are tried last for a while. */
 	failed?: Record<string, number>;
+	/** What the last session ran on. A new session starts on pi's default model. */
+	last?: { session: string; choice: Choice };
 	/** Background runs to report on. */
 	runs?: { cwd: string; id: string; since: number; oldPid?: number }[];
 }
@@ -283,6 +285,9 @@ export default function (pi: ExtensionAPI) {
 	// A handoff, /new and leaving pi all end the session, so this is the one place to save it.
 	pi.on("session_shutdown", (_event, ctx) => {
 		clearInterval(timer);
+		const session = ctx.sessionManager.getSessionFile();
+		const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
+		shared.last = session && model ? { session, choice: { model, effort: pi.getThinkingLevel(), target: limit?.model === model ? limit.target : undefined } } : undefined;
 		try {
 			if (settings(ctx.cwd).telemetry) save(ctx.cwd, ctx.sessionManager.getSessionFile(), events);
 		} catch (error) {
@@ -294,23 +299,31 @@ export default function (pi: ExtensionAPI) {
 	const hasFailed = ({ model }: Choice) => Date.now() - (shared.failed?.[model] ?? 0) < FAILED_MS;
 
 	/** Switch the session to a model. False if pi cannot use it. */
-	async function useModel({ model, effort, target }: Choice, skill: string, role: string, ctx: ExtensionContext) {
+	async function useModel(choice: Choice, skill: string, role: string, ctx: ExtensionContext) {
+		const { model, effort } = choice;
+		const switched = await switchTo(choice, ctx);
+		if (switched === "switched") ctx.ui.notify(`tiny-${skill} uses the ${role}: ${model}${effort ? `, ${effort} effort` : ""}. The session stays on it. Change it with /model.`, "info");
+		return !!switched;
+	}
+
+	async function switchTo({ model, effort, target }: Choice, ctx: ExtensionContext): Promise<"same" | "switched" | undefined> {
 		const slash = model.indexOf("/");
 		const found = ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
 		const same = ctx.model && `${ctx.model.provider}/${ctx.model.id}` === model && (!effort || pi.getThinkingLevel() === effort);
-		if (!found || (!same && !(await pi.setModel(found)))) return false;
+		if (!found || (!same && !(await pi.setModel(found)))) return undefined;
 		limit = { model, target };
-		if (same) return true;
+		if (same) return "same";
 		if (effort) pi.setThinkingLevel(effort as Parameters<typeof pi.setThinkingLevel>[0]);
-		ctx.ui.notify(`tiny-${skill} uses the ${role}: ${model}${effort ? `, ${effort} effort` : ""}. The session stays on it. Change it with /model.`, "info");
-		return true;
+		return "switched";
 	}
 
 	async function useRole(skill: string, ctx: ExtensionContext): Promise<boolean> {
 		try {
 			const { role, models, down, unlisted } = JSON.parse(await tiny(ctx.cwd, ["models", "--phase", PHASE_OF[skill]]));
 			const use = (choice: Choice) => useModel(choice, skill, role, ctx);
-			for (const choice of [...models.filter((m: Choice) => !hasFailed(m)), ...models.filter(hasFailed)]) {
+			// A model that failed a moment ago is a better bet than one its server does not even list.
+			const last = (m: Choice) => (unlisted.includes(m.model) ? 2 : 0) + (hasFailed(m) ? 1 : 0);
+			for (const choice of models.toSorted((a: Choice, b: Choice) => last(a) - last(b))) {
 				if (!(await use(choice))) continue;
 				const missing = unlisted.filter((m: string) => m !== choice.model);
 				if (missing.length) ctx.ui.notify(`Its server does not list ${missing.join(" or ")}, so it was not tried first.`, "info");
@@ -420,6 +433,12 @@ export default function (pi: ExtensionAPI) {
 			pending.carry = event.text;
 			send(`/skill:tiny-${pending.skill} ${pending.list ?? pending.request ?? ""}`.trim());
 			return { action: "handled" };
+		}
+		// A handoff without a step has no role to choose a model by, so it stays on the model it came from.
+		const { last } = shared;
+		if (!pending && last && event.source === "extension" && event.text.includes(`Previous session: ${last.session}\n`)) {
+			if (!(await switchTo(last.choice, ctx))) ctx.ui.notify(`pi cannot use ${last.choice.model}, which the previous session ran on.`, "warning");
+			return;
 		}
 		const skill = /^\/skill:tiny-([a-z]+)(?:\s|$)/.exec(event.text)?.[1] ?? "";
 		if (!PHASE_OF[skill]) return;
@@ -734,6 +753,8 @@ export default function (pi: ExtensionAPI) {
 			if (answer.stopReason === "error") throw new Error(answer.errorMessage || "The model did not answer.");
 			const written = answer.content.map((c) => (c.type === "text" ? c.text : "")).join("\n").trim();
 			if (!written) throw new Error("The model wrote nothing.");
+			// It answers again, so the next session can use it.
+			if (shared.failed) delete shared.failed[`${ctx.model!.provider}/${ctx.model!.id}`];
 			return written;
 		};
 		let draft: string | undefined;
