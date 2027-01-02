@@ -54,14 +54,14 @@ In pi:
 Everything happens in your open session, where you can watch it:
 
 1. **Plan**. A reviewer checks it against your goal and the code, and the planner fixes what it finds
-2. **Spec**, reviewed the same way. No code is written before this
+2. **Spec**, reviewed the same way. No code is written before this. Tiny also runs the test of each task on the code as it is: one that passes already proves nothing, so the spec goes back once to correct it
 3. **Implement**, one task at a time. Tiny runs the checks after each, and commits it if the project uses git. On the main branch it first creates a new one
 4. **Review**. Tiny runs the check of each problem that the model reports. The proven ones are fixed and reviewed again, at most twice
 5. **Ship**. With `"ship": "draft-pr"` it pushes the branch and opens a draft pull request. With `"branch"` nothing leaves your computer
 
 It goes on until it is done. It stops only when it cannot: the model has a question that only you can answer, a step still fails after its retries, or no model is available. Press Esc to stop it yourself.
 
-The reviewer of the plan and the spec works in a new session, so it does not share the assumptions of the one that wrote it. After two reviews Tiny goes on, and shows what is left at the end. It uses the role of the `review` [phase](#effort). `/skill:tiny-critique` runs one by itself.
+The reviewer of the plan and the spec works in a new session, so it does not share the assumptions of the one that wrote it. Every problem it finds goes back to the model that wrote the plan or spec. After two reviews Tiny makes the last fixes and goes on. It uses the role of the `review` [phase](#effort). `/skill:tiny-critique` runs one by itself.
 
 **To approve each stage yourself**, use `tiny setup --approval manual`, or **Approval** in the wizard. Then Tiny asks you after the plan and after the spec: go on, edit it right there, or have an agent review it first. To ask for a change, just start typing it at that prompt. It also asks which branch to use, whether to go on when your tests already fail, and before it pushes. At a handoff you can edit the prompt.
 
@@ -232,7 +232,7 @@ The target is checked after each turn, so one large tool result can go past it. 
 
 The same target applies when you run a step skill in pi. At the target, Tiny stops the model between turns and hands off: a new session continues the same step with the same model, up to 4 times. If [pi-handoff-md](https://github.com/Jmstewart1127/pi-handoff-md) is installed, that is its `/handoff`. Otherwise Tiny does the same: the model writes a prompt for the next session, you can edit it, a copy is saved in `~/.pi/agent/handoffs/`, and the new session starts with it.
 
-To hand off yourself, run `/skill:tiny-handoff` or `/tiny-handoff`, with the goal of the next session if it is a different one: `/tiny-handoff now do the same for teams`. Without a goal, a Tiny step in progress goes on as that step. In opencode the skill writes the prompt to `.tiny/handoff.md`, and you start the new session.
+To hand off yourself, run `/skill:tiny-handoff` or `/tiny-handoff`, with the goal of the next session if it is a different one: `/tiny-handoff now do the same for teams`. Without a goal, a Tiny step in progress goes on as that step, with the model set for it. Any other handoff stays on the model you were using. In opencode the skill writes the prompt to `.tiny/handoff.md`, and you start the new session.
 
 In sessions that run no Tiny skill, or with `compact`, it only tells you which command to run.
 

@@ -45,7 +45,7 @@ Concrete steps. Name functions and line areas. Include the signatures needed.
 ```
 
 Rules:
-- `Test:` is one shell command, run from the project root. It must exit 0 only when the task is done.
+- `Test:` is one shell command, run from the project root. It must exit 0 only when the task is done, so it fails today: Tiny runs it before the work starts. When the test file exists already, name the test to add, and look for it first: `grep -q "quotes commas" test/csv.test.ts && npm test -- csv`.
 - Every task adds or updates a test that covers its behavior.
 - The full test suite must still pass after each task. Order tasks so that holds.
 - A task should touch at most about 5 files. Split it if it is larger.

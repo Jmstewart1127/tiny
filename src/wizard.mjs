@@ -87,42 +87,63 @@ export async function wizard(ui, tiny) {
 		}
 	}
 
+	/** The window and effort of one model. */
+	async function pickLimits(found, role) {
+		const before = now()[role]?.find((m) => m.model === found.model);
+		let window = found.window;
+		// What the server reports will do for a new model. Coming back to one is how to change it.
+		if (!window || before) {
+			const sizes = [...new Set([before?.window, found.window, 32768, 65536, 131072].filter((n) => n && (n === before?.window || !(n > found.max))))];
+			const limit = found.max ? ` ${harness}'s own limit for it is ${found.max}.` : "";
+			window = await choose(
+				`Context window for ${found.model}\nThe size its server was started with, such as -c in llama.cpp. Not the model's maximum. A smaller number makes Tiny hand off sooner.${limit}`,
+				[...sizes.map((n) => [`${n}${n === found.window ? "  (the most it can use now)" : ""}`, n]), ["Another size...", "other"]],
+				before?.window,
+			);
+			if (window === "other") window = await askTokens(`Context window for ${found.model}, in tokens`, 8000);
+			if (window === BACK) return BACK;
+		}
+		// Without "reasoning": true on the model, the harness silently ignores its effort.
+		let effort = before?.effort;
+		if (found.reasoning !== false) {
+			const levels = Object.entries(EFFORTS).map(([name, note]) => [note ? `${name}  (${note})` : name, name]);
+			// With nothing set yet, the cursor starts on the suggestion.
+			if (!effort) levels.unshift([`${SUGGESTED[role]}  (suggested)`, SUGGESTED[role]], ...levels.splice(0).filter(([, name]) => name !== SUGGESTED[role]), [`Leave it to ${harness}`, "default"]);
+			effort = await choose(`How hard should ${found.model} think as the ${role}?`, levels, effort);
+			if (effort === BACK) return BACK;
+			if (effort === "default") effort = undefined;
+		}
+		return { model: found.model, window, ...(effort && { effort }) };
+	}
+
 	async function pickRole(role, step = "") {
-		const list = [];
+		const first = await pickModel(`${step}${role[0].toUpperCase()}${role.slice(1)}: ${ROLES[role]}`, role, []);
+		if (first === "none") return [];
+		const main = first === BACK ? BACK : await pickLimits(first, role);
+		if (main === BACK) return BACK;
+		// The first pass stays short. Fallbacks can be added from the summary.
+		if (step) return [main];
+		// Changing the main model leaves its fallbacks alone.
+		let list = [main, ...(now()[role] ?? []).slice(1).filter((m) => m.model !== main.model)];
 		for (;;) {
-			const title = list.length ? `Fallback for the ${role}, used when ${list.at(-1).model} does not answer` : `${step}${role[0].toUpperCase()}${role.slice(1)}: ${ROLES[role]}`;
-			const found = await pickModel(title, role, list.map((m) => m.model));
-			if (found === "none") return [];
-			if (found === BACK) {
-				if (list.length) return list;
-				return BACK;
+			const fallbacks = list.slice(1);
+			const choice = await choose(`${role}: ${describeAll(list)}`, [
+				["Done", "done"],
+				["Add a fallback...", "add"],
+				...fallbacks.map((m) => [`Change ${m.model}...`, m]),
+				...(fallbacks.length ? [["Remove all fallbacks", "remove"]] : []),
+			]);
+			if (choice === BACK || choice === "done") return list;
+			if (choice === "remove") list = [main];
+			else if (choice === "add") {
+				const found = await pickModel(`Fallback for the ${role}, used when ${list.at(-1).model} does not answer`, role, list.map((m) => m.model));
+				const added = found === BACK ? BACK : await pickLimits(found, role);
+				if (added !== BACK) list.push(added);
+			} else {
+				const found = (await servers).find((m) => m.model === choice.model) ?? { model: choice.model };
+				const changed = await pickLimits(found, role);
+				if (changed !== BACK) list = list.map((m) => (m === choice ? changed : m));
 			}
-			const before = now()[role]?.find((m) => m.model === found.model);
-			let window = found.window;
-			if (!window) {
-				const sizes = [...new Set([before?.window, 32768, 65536, 131072].filter((n) => n && (n === before?.window || !(n > found.max))))];
-				window = await choose(
-					`Context window for ${found.model}\nThe size its server was started with, such as -c in llama.cpp. Not the model's maximum.`,
-					[...sizes.map((n) => [`${n}`, n]), ["Another size...", "other"]],
-					before?.window,
-				);
-				if (window === "other") window = await askTokens(`Context window for ${found.model}, in tokens`, 8000);
-				if (window === BACK) return BACK;
-			}
-			// Without "reasoning": true on the model, the harness silently ignores its effort.
-			let effort = before?.effort;
-			if (found.reasoning !== false) {
-				const levels = Object.entries(EFFORTS).map(([name, note]) => [note ? `${name}  (${note})` : name, name]);
-				// With nothing set yet, the cursor starts on the suggestion.
-				if (!effort) levels.unshift([`${SUGGESTED[role]}  (suggested)`, SUGGESTED[role]], ...levels.splice(0).filter(([, name]) => name !== SUGGESTED[role]), [`Leave it to ${harness}`, "default"]);
-				effort = await choose(`How hard should ${found.model} think as the ${role}?`, levels, effort);
-				if (effort === BACK) return BACK;
-				if (effort === "default") effort = undefined;
-			}
-			list.push({ model: found.model, window, ...(effort && { effort }) });
-			// The first pass stays short. Fallbacks can be added from the summary.
-			if (step) return list;
-			if ((await choose(`${role}: ${describeAll(list)}`, [["Done", "done"], ["Add a fallback...", "more"]])) !== "more") return list;
 		}
 	}
 

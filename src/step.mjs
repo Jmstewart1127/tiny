@@ -8,13 +8,14 @@ import { gitCli, installed, openPullRequest } from "./forge.mjs";
 import { planError, prError } from "./loop.mjs";
 import { tinySpecError } from "./spec.mjs";
 import { ownTask, pauseTask, place, resumeTask } from "./task.mjs";
+import { weakTests } from "./weak-tests.mjs";
 import { git, read, readJson, shell, Stop, tail, tryGit, write } from "./util.mjs";
 
 const suiteOf = ({ config, dir }) => config.test || detectTest(dir);
 const gate = (error, message, more) => (error ? { status: "failed", message: error } : { status: "done", message, ...more });
 
 /** What belongs to one change. A new goal starts without it. */
-const OF_A_CHANGE = ["plan.md", "spec.md", "tasks", "decisions.md", "commit.md", "blocked.md", "no-change.md", "review.json", "review-checked.json", "review-start.json", "repro", "repro-kept", "critique.json", "critique-start.json", "pr.md", "current-task.json", "started-tasks.json", "current-spec.json", "change-base.json", "paused.json", "paused-spec.json"];
+const OF_A_CHANGE = ["plan.md", "spec.md", "tasks", "decisions.md", "commit.md", "blocked.md", "no-change.md", "review.json", "review-checked.json", "review-start.json", "repro", "repro-kept", "critique.json", "critique-start.json", "pr.md", "current-task.json", "started-tasks.json", "current-spec.json", "change-base.json", "paused.json", "paused-spec.json", "weak-tests.json"];
 
 /** Move the files of the last change out of the way. Nothing is deleted. */
 function fresh({ dir }) {
@@ -133,6 +134,8 @@ export const STEPS = {
 		write(file(at, "critique-start.json"), JSON.stringify({ files: dirty(at.dir) }));
 		return {};
 	},
+	/** Can the tests of a finished spec fail? With the name of a change, for OpenSpec. */
+	"weak-tests": weakTests,
 	/** Does the suite pass before any work? No task can be finished until it does. */
 	async baseline(at) {
 		const suite = suiteOf(at);

@@ -14,7 +14,7 @@ const TEST = `import test from "node:test";\nimport assert from "node:assert";\n
 /** An OpenAI-compatible server that plays a small model with typical mistakes. */
 const HANDOFF = "## Context\nFORWARDED-FACT\n\n## Task\nWrite slugify";
 
-export function startStub({ asks = false, weak = false, lone = false, gone = [], critic = [], listed = ["stub"] } = {}) {
+export function startStub({ asks = false, weak = false, lone = false, gone = [], critic = [], vacuous = false, listed = ["stub"] } = {}) {
 	const calls = [];
 	const seen = {};
 	const once = (key) => !seen[key] && (seen[key] = true);
@@ -43,12 +43,14 @@ export function startStub({ asks = false, weak = false, lone = false, gone = [],
 		if (prompt.startsWith("A reviewer found problems in the spec")) return toolResults ? null : { run: prompt.includes("openspec/") ? "for f in openspec/changes/*/design.md; do echo '- a tab: a dash' >> $f; done" : "echo '- a tab: a dash' >> .tiny/spec.md" };
 		if (prompt.startsWith("The user wants a change to the plan")) return toolResults ? null : { run: file(".tiny/plan.md", `${PLAN}\nWISH: ${prompt.split("\n")[2]}`) };
 		if (prompt.startsWith("The answer to your question")) return toolResults ? null : { run: `${file("titles.mjs", `// ${prompt.split("\n")[0]}`)}\n${file("titles.test.mjs", 'import "./titles.mjs";')}` };
-		if (is("Spec")) return toolResults ? null : { run: `${file(".tiny/spec.md", "## Behavior\n1. slugify lowercases\n## Interfaces\nslugify(s)\n## Edge cases\n- empty: empty")}\n${file(".tiny/tasks/01-slugify.md", TASK)}` };
+		// The last correction of a spec whose test passes already.
+		if (prompt.includes("These tests pass already")) return toolResults || vacuous === "stubborn" ? null : { run: prompt.includes("OpenSpec change") ? `for d in openspec/changes/*-*; do cat > $d/tasks.md <<'EOF'\n${OPENSPEC.tasks}\nEOF\ndone` : file(".tiny/tasks/01-slugify.md", TASK) };
+		if (is("Spec")) return toolResults ? null : { run: `${file(".tiny/spec.md", "## Behavior\n1. slugify lowercases\n## Interfaces\nslugify(s)\n## Edge cases\n- empty: empty")}\n${file(".tiny/tasks/01-slugify.md", vacuous ? TASK.replace("node --test index.test.mjs", "test -f index.mjs") : TASK)}` };
 		if (is("Write one OpenSpec artifact")) {
 			if (toolResults) return null;
 			const [, id, to] = /Write the \*\*(\w+)\*\* artifact to `([^`]+)`/.exec(prompt);
 			if (id === "specs" && once("bad delta")) return { run: file(to.replace("**/*.md", "slugs/spec.md"), "## ADDED Requirements\n\n### Requirement: Slugify\nIt lowercases.") };
-			return { run: file(to.replace("**/*.md", "slugs/spec.md"), OPENSPEC[id]) };
+			return { run: file(to.replace("**/*.md", "slugs/spec.md"), vacuous ? OPENSPEC[id].replace("node --test index.test.mjs", "test -f index.mjs") : OPENSPEC[id]) };
 		}
 		if (prompt.startsWith("Fix the OpenSpec change")) return toolResults ? null : { run: `for d in openspec/changes/*/specs/slugs; do cat > $d/spec.md <<'EOF'\n${OPENSPEC.specs}\nEOF\ndone` };
 		if (is("Add test commands to tasks")) {

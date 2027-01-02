@@ -37,12 +37,12 @@ function dialogs(answers) {
 
 test("wizard: first setup asks three things, then shows a summary that can be changed", async (t) => {
 	const w = await world(t);
-	const ui = dialogs([/^stub\/stub/, /^high/, /^dead\//, /^32768/, /^branch/, /Planner:/, /^stub\/stub/, /^high/, /fallback/, /^dead/, /^Another/, "nonsense", "20,000", /^Done/, /^Context target: 85%/, /percentage/, "95", "70%", /Context target: 70%/, /tokens/, "9000", /^Save/]);
+	const ui = dialogs([/^stub\/stub/, /^high/, /^dead\//, /^32768/, /^branch/, /Planner:/, /^stub\/stub/, /^16384/, /^high/, /fallback/, /^dead/, /^Another/, "nonsense", "20,000", /^Done/, /^Context target: 85%/, /percentage/, "95", "70%", /Context target: 70%/, /tokens/, "9000", /^Save/]);
 	const out = await wizard(ui, w.tiny);
 	assert.deepEqual(ui.left, []);
 	assert.match(ui.seen[0].title, /^Step 1 of 3\. Planner/);
 	assert.match(ui.seen[0].options[0], /^stub\/stub {2}\(up, 16K window\)$/, "a server that is up comes before a bigger model that is down, and pi's limit caps its window");
-	assert.ok(!ui.seen.some((d) => /window for stub/.test(d.title)), "a reported window is not asked about");
+	assert.equal(ui.seen.findIndex((d) => /window for stub/.test(d.title)), 7, "a reported window is only asked about when coming back to the model");
 	assert.ok(!ui.seen.some((d) => /should dead/.test(d.title)), "effort is not asked for a model that ignores it");
 	assert.match(ui.seen.find((d) => /whole number/.test(d.title)).title, /at least 8000/);
 	assert.deepEqual(w.saved(), {
@@ -69,6 +69,24 @@ test("wizard: a second visit starts at the summary, saves only changes, and Esc 
 	assert.deepEqual(w.saved(), before, "the shared settings stay as they were");
 	assert.equal(w.project().spec, "openspec");
 	assert.deepEqual(Object.keys(w.project()).sort(), ["roles", "spec"]);
+});
+
+test("wizard: a model's window can change while its server is up, and its fallbacks stay", async (t) => {
+	const w = await world(t);
+	await w.tiny("setup", "--planner", "stub/stub@16384@low", "--workhorse", "stub/stub@16000@low", "--workhorse", "dead/big-90B@32768");
+	const ui = dialogs([/^Workhorse/, /^stub\/stub/, /^Another/, "12000", /^low/, /^Done/, /^Save/]);
+	await wizard(ui, w.tiny);
+	const asked = ui.seen.find((d) => /window for stub/.test(d.title));
+	assert.match(asked.options[0], /^16000 {2}\[current\]$/);
+	assert.match(asked.options[1], /^16384 {2}\(the most it can use now\)$/);
+	assert.match(asked.title, /pi's own limit for it is 16384/);
+	assert.deepEqual(w.saved().roles.workhorse, [{ model: "stub/stub", window: 12000, effort: "low" }, { model: "dead/big-90B", window: 32768 }]);
+
+	await wizard(dialogs([/^Workhorse/, /^stub\/stub/, /^12000/, /^low/, /^Change dead/, /^65536/, /^Done/, /^Save/]), w.tiny);
+	assert.deepEqual(w.saved().roles.workhorse, [{ model: "stub/stub", window: 12000, effort: "low" }, { model: "dead/big-90B", window: 65536 }]);
+
+	await wizard(dialogs([/^Workhorse/, /^stub\/stub/, /^12000/, /^low/, /^Remove all/, /^Done/, /^Save/]), w.tiny);
+	assert.deepEqual(w.saved().roles.workhorse, { model: "stub/stub", window: 12000, effort: "low" });
 });
 
 test("wizard: a git command of your own is saved exactly, and a refused save returns to the summary", async (t) => {
